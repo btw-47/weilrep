@@ -337,10 +337,11 @@ def weight_three_basis_from_theta_blocks(N, prec, dim, jacobiforms=None, verbose
         if verbose:
             print('I am looking through the theta block family of the root system %s.' % ['B_3', 'C_3', 'A_2+A_3', '3A_2', '2A_1+A_2+B_2', '3A_1 + A_3', 'A_6', 'A_1+D_5'][i])
         for _d in div_N:
+            prec_d = prec * (N // _d)
             for v in v_list[_d]:
                 if all(a for a in args_tuple[i](*v)):
                     try:
-                        j = thetablocks[i](*(list(v) + [prec])).hecke_V(N // _d)
+                        j = thetablocks[i](*(list(v) + [prec_d])).hecke_V(N // _d)
                         old_rank = 0 + rank
                         basis, basis_vectors, pivots, rank = update_echelon_form_with(j, basis, basis_vectors, pivots, rank, sage_one_eighth)
                         if verbose and old_rank < rank:
