@@ -66,6 +66,10 @@ pari = cypari2.Pari()
 PariError = cypari2.PariError
 
 
+class _NoFast(Exception):
+    pass
+
+
 class WeilRepModularForm:
     r"""
     The WeilRepModularForm class represents vector-valued modular forms which transform with the dual Weil representation.
@@ -2511,13 +2515,20 @@ class WeilRepModularFormsBasis:
             m = matrix(ZZ, [v.coefficient_vector(starting_from=starting_from, ending_with=ending_with, completion=True, sorted_indices=self._sorted_indices()) for v in self.__basis])
             a, b = m.echelon_form(transformation=True)
             a_rows = a.rows()
-            self.__basis = [self * v for i, v in enumerate(b.rows()) if a_rows[i]]
+            keep = [i for i in range(len(a_rows)) if a_rows[i]]
+            try:
+                self.__basis = self._lincombs(b.matrix_from_rows(keep))
+            except _NoFast:
+                self.__basis = [self * v for i, v in enumerate(b.rows()) if a_rows[i]]
         else:
             L = [v.coefficient_vector(starting_from=starting_from, ending_with=ending_with, completion=True, sorted_indices=self._sorted_indices()) for v in self.__basis]
             d = max(map(len, L))
             m = matrix([list(x) + [0]*(d - len(x)) for x in L]).extended_echelon_form(subdivide=True, proof=False)
             b = m.subdivision(0, 1)
-            self.__basis = [self * v for v in b.rows()]
+            try:
+                self.__basis = self._lincombs(b)
+            except _NoFast:
+                self.__basis = [self * v for v in b.rows()]
         if save_pivots:
             if not integer:
                 a = m.subdivision(0, 0)
@@ -2685,7 +2696,44 @@ class WeilRepModularFormsBasis:
         """
         if not self:
             return self.weilrep().zero(weight=self.weight())
-        return sum(self.__basis[i] * w for i, w in enumerate(v))
+        try:
+            return self._lincombs(matrix([list(v)]))[0]
+        except _NoFast:
+            return sum(self.__basis[i] * w for i, w in enumerate(v))
+
+    def _lincombs(self, B):
+        r"""
+        The forms sum_j B[i, j] basis[j] for every row i of B: one matrix product per component.
+        """
+        X = [x.fourier_expansion() for x in self.__basis]
+        from .positive_definite import WeilRepModularFormPositiveDefinite
+        if any(type(x) not in (WeilRepModularForm, WeilRepModularFormPositiveDefinite) for x in self.__basis):
+            raise _NoFast
+        ncomp = len(X[0])
+        out = [[] for _ in range(B.nrows())]
+        for i in range(ncomp):
+            g, off = X[0][i][0], X[0][i][1]
+            if any(x[i][1] != off for x in X):
+                raise _NoFast
+            series = [x[i][2] for x in X]
+            if not all(hasattr(sr, 'padded_list') for sr in series):   # Laurent series (weak forms): use the generic path
+                raise _NoFast
+            R = series[0].parent()
+            precs = [sr.prec() for sr in series if sr.prec() is not Infinity]
+            if not precs:
+                raise _NoFast
+            prec = min(precs)
+            vals = [sr.valuation() for sr in series if sr]
+            if min(vals + [0]) < 0:
+                raise _NoFast
+            try:
+                C = matrix(QQ, [sr.padded_list(prec) for sr in series])
+                P = B.change_ring(QQ) * C
+            except (TypeError, ValueError):
+                raise _NoFast
+            for r in range(B.nrows()):
+                out[r].append((g, off, R(P.row(r).list()).add_bigoh(prec)))
+        return [WeilRepModularForm(self.__weight, self.__basis[0].gram_matrix(), e, weilrep=self.__weilrep) for e in out]
 
     def precision(self):
         try:
