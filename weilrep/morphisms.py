@@ -14,12 +14,21 @@ Sage code for automorphisms of Weil representations
 #                  https://www.gnu.org/licenses/
 # ****************************************************************************
 
-from inspect import isfunction
-from itertools import chain
+import numpy as np
 
+from inspect import isfunction
+from itertools import chain, product
+
+from sage.arith.functions import lcm
 from sage.functions.other import frac
+from sage.groups.abelian_gps.abelian_group_gap import AbelianGroupGap
+from sage.libs.gap.libgap import libgap
+from sage.matrix.constructor import matrix
+from sage.matrix.special import diagonal_matrix
+from sage.misc.misc_c import prod
 from sage.modules.free_module_element import vector
 from sage.rings.integer_ring import ZZ
+from sage.rings.rational_field import QQ
 
 from .weilrep_modular_forms_class import WeilRepModularForm
 
@@ -363,3 +372,135 @@ class WeilRepAutomorphismGroup:
         except AttributeError:
             _ = self.orbits()
             return self._orbit_rep_indices
+
+
+
+## auxiliary code for fast automorphism groups
+
+
+def _labels(inv):
+    r"""
+    Label the elements of Z/inv[0] x Z/inv[1] x ... by integers and identify automorphisms with permutations
+    """
+    coords = list(product(*[range(d) for d in inv]))
+    strides = [prod(inv[j + 1:]) for j in range(len(inv))]
+    C, d, s = np.array(coords, dtype=np.int64), np.array(inv, dtype=np.int64), np.array(strides, dtype=np.int64)
+    cache = {}
+    def index(x):
+        return sum(a * b for a, b in zip(x, strides))
+    def perm(M):
+        M = tuple(tuple(int(a) for a in row) for row in M)
+        if M not in cache:
+            cache[M] = (((C @ np.array(M, dtype=np.int64)) % d) @ s).tolist()
+        return cache[M]
+    return coords, index, perm
+
+
+
+def _fast_isom_fqf(A):
+    r"""
+    Fast generators of the orthogonal group of the discriminant form A.
+    (faster than sage.groups._isom_fqf(A) because we represent everything as permutations)
+
+    OUTPUT: list of integer matrices
+    """
+    gens = A.smith_form_gens()
+    n = len(gens)
+    inv = [ZZ(x) for x in A.invariants()]
+    coords, index, perm = _labels(inv)
+    elt = {}
+    def label(x):
+        l = index([int(a) % d for a, d in zip(x.vector(), inv)])
+        elt[l] = x
+        return l
+    m = QQ(A._modulus)
+    gram = matrix(QQ, n, n, lambda i, j: gens[i].b(gens[j]).lift())
+    N = lcm(gram.denominator(), m.denominator())
+    Nm, gram = int(N * m), (N * gram).change_ring(ZZ).columns()
+    rows = {}
+
+    def b(x, y):
+        if x not in rows:
+            rows[x] = [sum(int(a) * int(c) for a, c in zip(coords[x], col)) for col in gram]
+        return sum(a * c for a, c in zip(rows[x], coords[y])) % Nm
+
+    def orbits(G, L):
+        if not L:
+            return L
+        dom = G.domain()
+        gL = libgap([[dom(elt[l]).gap() for l in f] for f in L])
+        rank = libgap.ListPerm(gL.SortingPerm(), len(L)).sage() if gL[0].CanEasilySortElements() else list(range(len(L)))
+        perms = [perm(g.matrix()) for g in G.gens()]
+        L = [tuple(f) for f in L]
+        seen, reps, i, remaining = set(), [], 0, range(len(L))
+        while remaining:
+            reps.append(list(L[i]))
+            orb = [L[i]]
+            seen.add(L[i])
+            for y in orb:
+                for p in perms:
+                    z = tuple([p[k] for k in y])
+                    if z not in seen:
+                        seen.add(z)
+                        orb.append(z)
+            remaining = [j for j in remaining if L[j] not in seen]
+            if remaining:
+                i = min(remaining, key=rank.__getitem__)
+        return reps
+
+    a = [label(x) for x in gens]
+    targets = [[b(a[i], a[k]) for k in range(i)] for i in range(n)]
+    b_cand = [[label(y) for y in A if y.q() == x.q() and y.order() == x.order()] for x in gens]
+    G = A.orthogonal_group(())
+    ambient = G.ambient()
+    waiting = [[]]
+    while waiting:
+        f = waiting.pop()
+        i = len(f)
+        if i == n:
+            g = ambient(matrix([elt[x] for x in f]))
+            if g not in G:
+                G = A.orthogonal_group(tuple(ambient(s.matrix()) for s in G.gens()) + (g,))
+                waiting = orbits(G, waiting)
+            continue
+        card = prod(inv[:i + 1])
+        for y in b_cand[i]:
+            if all(b(y, f[k]) == targets[i][k] for k in range(i)):
+                fnew = f + [y]
+                M = matrix(ZZ, [coords[x] for x in fnew]).stack(diagonal_matrix(ZZ, inv))
+                if prod(inv) == card * prod(M.echelon_form().diagonal()):
+                    waiting.append(fnew)
+    return [G(g).matrix() for g in G.gap().SmallGeneratingSet()]
+
+
+
+def fast_orthogonal_group(A):
+    r"""
+    A.orthogonal_group() but compute generators first.
+    """
+    if not hasattr(A, '_orthogonal_group_gens'):
+        ambient = AbelianGroupGap(A.invariants()).aut()
+        A._orthogonal_group_gens = tuple(ambient(g) for g in _fast_isom_fqf(A))
+    return A.orthogonal_group()
+
+def orthogonal_group_matrices(G, classes):
+    r"""
+    Reconstruct the elements of the orthogonal group as matrices.
+    """
+    inv = list(G.domain().gens_orders())
+    H = G.gap()
+    gens = H.Pcgs() if not H.IsPermGroup() and H.CanEasilyComputePcgs() else H.GeneratorsOfGroup()
+    coords, index, perm = _labels(inv)
+    actions = [libgap.PermList([i + 1 for i in perm(G(g).matrix())]) for g in gens]
+    gen_labels = [index([int(i == j) for i in range(len(inv))]) + 1 for j in range(len(inv))]
+    images = libgap.eval('{orb, l} -> List(orb, p -> OnTuples(l, p))')
+    res = []
+    for x in classes:
+        c = x._gap_conjugacy_class
+        if c.HasEnumerator() or c.HasAsList() or (c.HasHomeEnumerator() and not c.HomeEnumerator().IsPlistRep()):
+            res.extend(tuple(map(tuple, G(g).matrix())) for g in c.Enumerator())
+            continue
+        r = libgap.PermList([i + 1 for i in perm(x.representative().matrix())])
+        orb = libgap.Orbit(H, r, gens, actions, libgap.OnPoints)
+        res.extend(tuple(coords[i - 1] for i in y) for y in images(orb, gen_labels).sage())
+    return res

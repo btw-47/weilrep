@@ -612,6 +612,8 @@ class OrthogonalModularForm:
         r"""
         Rescale self by "d". This should not change the output when self is printed.
         """
+        if d == 1:
+            return self
         nrows = self.nvars()
         w = self.weilrep()
         f = self.true_fourier_expansion()
@@ -900,7 +902,7 @@ class OrthogonalModularForm:
             f1 = X1.true_fourier_expansion()
             f2 = X2.true_fourier_expansion()
             f = f1 * f2
-            if f1.valuation() < 0 or f2.valuation() < 0 and f.valuation() >= 0:
+            if (f1.valuation() < 0 or f2.valuation() < 0) and f.valuation() >= 0:
                 r = PowerSeriesRing(f.base_ring(), 't')
                 f = r(f)
 

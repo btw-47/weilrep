@@ -9,7 +9,7 @@ AUTHORS:
 """
 
 # ****************************************************************************
-#       Copyright (C) 2020-2025 Brandon Williams
+#       Copyright (C) 2020-2026 Brandon Williams
 #
 # This program is free software: you can redistribute it and/or modify
 # it under the terms of the GNU General Public License as published by
@@ -24,6 +24,7 @@ import cypari2
 
 from collections import defaultdict
 from copy import copy
+from itertools import product
 from re import sub
 
 from sage.arith.functions import lcm
@@ -36,7 +37,8 @@ from sage.functions.other import ceil, factorial, floor, frac, sqrt
 from sage.functions.transcendental import zeta
 from sage.geometry.polyhedron.constructor import Polyhedron
 from sage.matrix.constructor import matrix
-from sage.matrix.special import block_diagonal_matrix, identity_matrix
+from sage.matrix.special import block_diagonal_matrix, diagonal_matrix, identity_matrix
+from sage.misc.cachefunc import cached_function
 from sage.misc.functional import denominator, isqrt
 from sage.misc.misc_c import prod
 from sage.modular.arithgroup.congroup_gamma1 import Gamma1_constructor
@@ -45,6 +47,7 @@ from sage.modular.modform.eis_series import eisenstein_series_qexp
 from sage.modules.free_module_element import vector
 from sage.quadratic_forms.quadratic_form import QuadraticForm
 from sage.rings.big_oh import O
+from sage.rings.finite_rings.finite_field_constructor import GF
 from sage.rings.fraction_field import FractionField
 from sage.rings.infinity import Infinity
 from sage.rings.integer import Integer
@@ -307,18 +310,17 @@ class OrthogonalModularFormsPositiveDefinite(OrthogonalModularForms):
         r = vector(QQ, [k + k] + [(1 + bool(2 % denominator(g))) * e_coeffs[tuple(list(g) + [-exp_list[i]])] for i, g in enumerate(v_list)] + [0])
         if verbose:
             print('I will now find integral points in a polyhedron.')
-        try:
-            NormalizCone
-            kwargs.setdefault('backend', 'normaliz')
-        except NameError:
-            pass
-        # The lattice points of the rational polytope itself.  Scaling its vertices by their
-        # common denominator d and keeping the points divisible by d enumerates about d^dim
-        # times as many points, and d can have dozens of digits.
         p = Polyhedron(ieqs=positive, eqns=[r] + [vector([0] + list(v)) for v in vs], **kwargs)
-        integral_pts = p.integral_points()
         try:
-            u = M.solve_left(matrix(QQ, len(integral_pts), M.ncols(), integral_pts))
+            vertices = list(map(vector, p.vertices()))
+            d = lcm([denominator(x) for x in vertices])
+            pcone = NormalizCone(polytope = [vector(ZZ, x * d) for x in vertices])
+            integral_pts = pcone.Deg1Elements()
+            integral_pts = [x for x in integral_pts if not any(y % d for y in x[:-1])]
+        except NameError:
+            integral_pts = p.integral_points()
+        try:
+            u = M.solve_left(integral_pts)
             Y = [v * X for v in u.rows()]
         except ValueError:
             Y = []
@@ -789,6 +791,96 @@ class OrthogonalModularFormPositiveDefinite(OrthogonalModularForm):
         return OrthogonalModularFormLorentzian(self.weight(), WeilRepLorentzian(S), f, scale=self.scale(), weylvec=vector([self.weyl_vector()[0], self.weyl_vector()[-1]]), qexp_representation='PD+II')
 
 
+    ## Hecke operators
+
+    def hecke_operator(self, p, r=1):
+        r"""
+        Apply the Hecke operator T^{(r)}(p).
+
+        EXAMPLES::
+
+        """
+        S = self.gram_matrix()
+        S_inv = S.inverse()
+        d = S.nrows()
+        k = self.weight()
+        #p = _check(S, p, k)
+        prec = self.precision()
+        coeffs = self.qs_coefficients()
+        if any(x not in ZZ for y in coeffs for x in y):
+            return NotImplemented
+        groups = {}
+        for g in hecke_cosets(S, p, r):
+            t, h_inv = g[0, 0], g[1:-1, 1:-1].inverse()
+            x = h_inv * g.column(d + 3)[1:-1]
+            x = vector([x[-1]] + list(-S_inv * x[1:-1]) + [x[0]])
+            groups.setdefault(tuple((t * h_inv).list()), [t, t * h_inv, []])[2].append(-t * x * h_inv)
+        def approximate(u):
+            z = vector([ZZ(x.round()) for x in u])
+            while 1:
+                w = min((z + s * e for e in identity_matrix(ZZ, d) for s in (1, -1)), key=lambda w: (u - w) * S * (u - w))
+                if (u - w) * S * (u - w) >= (u - z) * S * (u - z):
+                    return z
+                z = w
+        def coeff(v):   # reduce exponent and compute its coefficient
+            if any(x not in ZZ for x in v):
+                return 0
+            a, b, c = v[0], v[1:-1], v[-1]
+            n = a * c - b * S_inv * b / 2
+            if a < 0 or c < 0 or n < 0:
+                return 0
+            while 1:
+                old = a + c
+                for _ in range(2):
+                    if c:
+                        b -= c * S * approximate(S_inv * b / c)
+                        a = (n + b * S_inv * b / 2) / c
+                    a, c = c, a
+                if a + c >= old:
+                    break
+            if a + c >= prec:
+                raise IndexError
+            return coeffs.get(tuple([a] + list(b) + [c]), 0)
+        def hecke_coefficient(mu):
+            s = 0
+            for t, P, phis in groups.values():
+                vals = [phi * mu for phi in phis]
+                N = lcm([x.denominator() for x in vals])
+                zeta_N = CyclotomicField(N).gen()
+                ch = QQ(sum(zeta_N**ZZ(x * N % N) for x in vals))
+                if ch:
+                    s += t**(-k) * ch * coeff(P * mu)
+            return QQ(p)**(r * (k - d - 2)) * s
+        new_prec = ceil(prec / p)
+        vs = [vector(ZZ, v) for v in pari(S_inv).qfminim(new_prec**2, flag=2)[2].sage().columns()]
+        vs = [vector(ZZ, d)] + vs + [-v for v in vs]
+        rb = LaurentPolynomialRing(QQ, [f'r_{i}' for i in range(d)])
+        z = rb.gens()[0]
+        rb_x, x = LaurentPolynomialRing(rb, 'x').objgen()
+        t, = PowerSeriesRing(rb_x, 't').gens()
+        f = 0
+        if d > 1:
+            monomial = lambda v: rb.monomial(*v)
+        elif d == 1:
+            monomial = lambda v: z**v[0]
+        else:
+            monomial = lambda v:1
+        try:
+            for n in srange(new_prec):
+                for a in srange(n + 1):
+                    for v in vs:
+                        if a * (n - a) >= v * S_inv * v / 2:
+                            f += hecke_coefficient(vector(QQ, [a] + list(v) + [n - a])) * t**n * x**(n - (a + a)) * monomial(v)
+        except IndexError:
+            new_prec = n
+        f = f.add_bigoh(new_prec)
+        return OrthogonalModularForm(k, self.weilrep(), f, scale = 1, weylvec = vector([0] * (d + 2)), qexp_representation = self.qexp_representation())
+
+
+
+
+
+
 class WeilRepPositiveDefinite(WeilRep):
     def __init__(self, lift_qexp_representation=None):
         self._WeilRep__gram_matrix = S
@@ -852,6 +944,10 @@ class WeilRepPositiveDefinite(WeilRep):
 
     def _pos_def_gram_matrix(self):
         return self.gram_matrix()
+
+
+
+
 
 
 class WeilRepModularFormPositiveDefinite(WeilRepModularForm):
@@ -1760,3 +1856,90 @@ def _pos_def_laplacian(f):
                 monom *= prod(rgens[i]**v for i, v in enumerate(u))
         s += c * ((u*S_inv*u/2 - (v0**2 - v1**2) / (4 * N)) / scale_sqr) * monom
     return OrthogonalModularForm(f.weight() + 2, w, s.add_bigoh(scale * f.precision()), scale, f.weyl_vector(), qexp_representation=f.qexp_representation())
+
+
+
+## auxiliary functions for hecke operators
+
+def transvection(S, x):
+    r"""
+    Eichler transvections in U + S
+    """
+    n = S.nrows()
+    w = S * x
+    M = identity_matrix(QQ, n + 2)
+    M[0, 1:n + 1] = matrix(w)
+    M[1:n + 1, n + 1] = matrix(x).transpose()
+    M[0, n + 1] = x * w / 2
+    return M
+
+
+def lorentzian_cosets(S, p):
+    r"""
+    Cosets for the p-th Hecke operator T_p^{(1)} related to the lattice U + S
+    """
+    from .amf import isotropic_subspaces
+    n = S.nrows()
+    S_inv = S.inverse()
+    J = identity_matrix(QQ, n+2)[::-1] if n == 0 else matrix(QQ, n+2, n+2, lambda i, j: (i == j and 1 <= i <= n) or (i + j == n + 1 and i in (0, n+1)))
+    def lift(y):
+        return transvection(S_inv, -S * y / p) * diagonal_matrix(QQ, [1 / p] + [1] * n + [p])
+    bigS = block_diagonal_matrix([matrix(ZZ, [[0]]), -S, matrix(ZZ, [[0]])])
+    bigS[0, n+1] = 1
+    bigS[n+1, 0] = 1
+    X = []
+    for x in isotropic_subspaces(bigS, p, 1):
+        x = x[0]
+        g, y, b = x[0], x[1:-1], x[-1]
+        if b:
+            X.append(lift(y * b.inverse_mod(p) % p))
+        elif not y:
+            X.append(diagonal_matrix(QQ, [p] + [1]*n + [1 / p]))
+        elif not any((S * y) % p):
+            X.append(_n(S_inv, -S * y * g.inverse_mod(p) / p))
+        else:
+            z = next(z for z in map(vector, product(srange(p), repeat=n)) if (z * S * y + g * (z * S * z // 2)) % p)
+            gamma = J * transvection(S_inv, S * z) * J
+            u = gamma * vector(QQ, [g] + list(S * y) + [0])
+            X.append(lift(vector(ZZ, S_inv * u[1:-1]) * ZZ(u[-1]).inverse_mod(p) % p) * gamma)
+    return X
+
+
+@cached_function
+def hecke_cosets(S, p, r):
+    r"""
+    Cosets for the p^r-th Hecke operator on the lattice 2U + S
+    """
+    p = ZZ(p)
+    n = S.nrows()
+    bigS = block_diagonal_matrix([matrix([[0]]), -S.inverse(), matrix([[0]])])
+    bigS[0, n+1] = 1
+    bigS[n+1, 0] = 1
+    B1 = block_diagonal_matrix([matrix([[1]]), S, matrix([[1]])])
+    B2 = block_diagonal_matrix([matrix([[1]]), B1, matrix([[1]])])
+    B2_inv = B2.inverse()
+    X = [vector(ZZ, [a.lift() for a in u]) for u in matrix(GF(p), S).right_kernel()]
+    radical_vectors = [x for x in X if x and not ((x * S * x) // 2) % p]
+    def rank_mod_p(g):
+        M = B2_inv * g * B2
+        if any(p % x.denominator() for x in M.list() + M.inverse().list()):
+            return None
+        return (p * M).change_ring(GF(p)).rank()
+    hnf = lambda g: tuple((p * B2_inv * g * B2).change_ring(ZZ).transpose().echelon_form().list())
+    def parabolic(t, h, x):
+        P = identity_matrix(QQ, n+4)
+        P[0, 1:n+3] = -matrix(x * bigS)
+        P[1:n+3, n+3] = matrix(x).transpose()
+        P[0, n+3] = -x * bigS * x / 2
+        return block_diagonal_matrix([matrix([[t]]), h, matrix([[1 / t]])]) * P
+    if r == 1:
+        I = identity_matrix(QQ, n+2)
+        cosets = [parabolic(p, I, B1 * vector(ZZ, y) / p) for y in product(range(p), repeat=n+2)]
+        cosets.append(parabolic(1 / p, I, vector(ZZ, n+2)))
+        cosets += [parabolic(ZZ(1), I, vector(QQ, [0] + list(S * y / p) + [0])) for x in radical_vectors]
+        for M in lorentzian_cosets(S, p):
+            firstcol = next(x for x in (M * B1).columns() if any(z not in ZZ for z in B1.inverse() * x))
+            cosets += [parabolic(ZZ(1), M.inverse(), j * firstcol) for j in srange(p)]
+    else:
+        cosets = [g * h for g in hecke_cosets(S, p, 1) for h in hecke_cosets(S, p, r - 1)]
+    return list({hnf(g): g for g in cosets if rank_mod_p(g) == r}.values())

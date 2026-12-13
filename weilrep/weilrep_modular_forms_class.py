@@ -102,6 +102,7 @@ class WeilRepModularForm:
         self.__fourier_expansions = fourier_expansions
         self.__symmetry_data = symmetry_data
         self.__is_eigenform = False
+        self.__cv_dict = {}
         self.flag = ''
         if weilrep._is_hermitian_weilrep():
             from .unitary import HermitianWeilRepModularForm
@@ -237,7 +238,8 @@ class WeilRepModularForm:
         if set_v is not None:
             self.__coefficient_vector = set_v
             return None
-        if not (starting_from or ending_with):
+        key = starting_from, ending_with
+        if not key:
             try:
                 return self.__coefficient_vector
             except AttributeError:
@@ -246,6 +248,11 @@ class WeilRepModularForm:
             try:
                 return self.__coefficient_vector_sturm_bound
             except AttributeError: #this will probably be triggered anyway
+                pass
+        else:
+            try:
+                return self.__cv_dict[key]
+            except KeyError:
                 pass
         symm = self.is_symmetric()
         prec = self.precision()
@@ -291,6 +298,7 @@ class WeilRepModularForm:
             self.__coefficient_vector = v
         elif (not starting_from) and (ending_with == self.weight() / 12) and not sorted_indices:
             self.__coefficient_vector_sturm_bound = v
+        self.__cv_dict[key] = v
         return v
     _use_all_coeffs_in_coeffvector = False
 
@@ -1381,7 +1389,7 @@ class WeilRepModularForm:
         psqr = p * p
         w = self.weilrep()
         ds_dict = w.ds_dict()
-        ds = w.ds()
+        ds = list(w.ds())
         s, _ = w._smith_form
         k = self.weight()
         r = len([x for x in s.diagonal() if x % p])
@@ -2511,13 +2519,13 @@ class WeilRepModularFormsBasis:
             m = matrix(ZZ, [v.coefficient_vector(starting_from=starting_from, ending_with=ending_with, completion=True, sorted_indices=self._sorted_indices()) for v in self.__basis])
             a, b = m.echelon_form(transformation=True)
             a_rows = a.rows()
-            self.__basis = [self * v for i, v in enumerate(b.rows()) if a_rows[i]]
+            self.__basis = self.linear_combinations(matrix([x for i, x in enumerate(b.rows()) if a_rows[i]])).list()
         else:
             L = [v.coefficient_vector(starting_from=starting_from, ending_with=ending_with, completion=True, sorted_indices=self._sorted_indices()) for v in self.__basis]
             d = max(map(len, L))
             m = matrix([list(x) + [0]*(d - len(x)) for x in L]).extended_echelon_form(subdivide=True, proof=False)
             b = m.subdivision(0, 1)
-            self.__basis = [self * v for v in b.rows()]
+            self.__basis = self.linear_combinations(b).list()
         if save_pivots:
             if not integer:
                 a = m.subdivision(0, 0)
@@ -2675,6 +2683,31 @@ class WeilRepModularFormsBasis:
 
     def __len__(self):
         return len(self.__basis)
+
+    def linear_combinations(self, T):
+        r"""
+        Multiply self by a matrix ``T``.
+        """
+
+        basis = self.__basis
+        if not basis or not T.nrows():
+            return []
+        w = self.weilrep()
+        S = w.gram_matrix()
+        k = self.weight()
+        X = [x.fourier_expansion() for x in basis]
+        xref = X[0]
+        r = xref[0][2].parent()
+        q = r.gen()
+        T = T.change_ring(QQ)
+        tuples = []
+        for j, y in enumerate(xref):
+            fs = [x[j][2] for x in X]
+            v = min(0, min(f.valuation() for f in fs))
+            p = min(f.prec() for f in fs)
+            Y = matrix(QQ, [[f[n] for n in range(v, p)] for f in fs])
+            tuples.append((y[0], y[1], v, p, T * Y))
+        return WeilRepModularFormsBasis(k, [WeilRepModularForm(k, S, [(g, n, r(m.row(i).list(), v).add_bigoh(p) if v else r(m.row(i).list()).add_bigoh(p)) for g, n, v, p, m in tuples], weilrep=w) for i in range(T.nrows())], w)
 
     def list(self):
         return self.__basis

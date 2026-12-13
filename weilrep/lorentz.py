@@ -29,7 +29,7 @@ from .weilrep_modular_forms_class import WeilRepModularForm
 from re import sub
 
 from sage.arith.functions import lcm
-from sage.arith.misc import bernoulli, GCD, is_prime, is_square, kronecker_symbol, prime_divisors, XGCD
+from sage.arith.misc import bernoulli, GCD, is_prime, is_square, kronecker_symbol, prime_divisors, sigma, XGCD
 from sage.arith.srange import srange
 from sage.combinat.combinat import bernoulli_polynomial
 from sage.functions.gamma import gamma
@@ -41,6 +41,8 @@ from sage.matrix.special import block_diagonal_matrix, identity_matrix
 from sage.misc.functional import denominator, isqrt
 from sage.misc.misc_c import prod
 from sage.modular.arithgroup.congroup_gamma0 import Gamma0_constructor
+from sage.modular.arithgroup.congroup_gamma1 import Gamma1_constructor
+from sage.arith.misc import euler_phi
 from sage.modular.modform.constructor import ModularForms
 from sage.modular.modform.eis_series import eisenstein_series_qexp
 from sage.modules.free_module_element import vector
@@ -854,10 +856,21 @@ class WeilRepModularFormLorentzian(WeilRepModularForm):
             x = x.conjugate(A, w=WeilRep(matrix([[s]])) + II(N))
         x = x.theta_lift(constant_term_weight_one=False)
         f = x.fourier_expansion()
-        m = ModularForms(Gamma0_constructor(-s*N // 2), 2, prec=x.precision()).echelon_basis()
-        f -= sum(z.qexp() * f[z.qexp().valuation()] for z in m[1:])
-        i = f.exponents()[0]
-        return f[i] / m[0].qexp()[i]
+        level = -s * N // 2
+        if euler_phi(N) <= 2:
+            G = Gamma0_constructor(level)
+        else:
+            G = Gamma1_constructor(level)
+        prec = f.prec()
+        K = f.base_ring()
+        m = ModularForms(G, 2, prec=prec).basis()
+        A = matrix(K, [[z.qexp(prec)[n] for n in range(1, prec)] for z in m])
+        v = vector(K, [f[n] for n in range(1, prec)])
+        sol = A.solve_left(v)  # ValueError if f is not modular up to a constant
+        c0 = vector(K, [z.qexp(1)[0] for z in m])
+        if any(u * c0 for u in A.left_kernel().basis()):
+            raise IndexError('precision too low to determine the constant term')
+        return sol * c0 - f[0]
 
     def theta_lift(self, prec=None, constant_term_weight_one=True):
         r"""
@@ -924,11 +937,11 @@ class WeilRepModularFormLorentzian(WeilRepModularForm):
                 return NotImplemented
             try:
                 C = X._weight_one_theta_lift_constant_term()
-            except IndexError:
+            except (IndexError, ValueError):
                 print('Warning: I could not find the correct constant term! Please use a higher precision.')  # WARNING: we will keep computing!! even though the output is almost certainly wrong!
         elif k <= 0:
             return NotImplemented
-        N = w._N()
+        N = Integer(w._N())
         if N <= 2:
             K = QQ
             if N == 1:
@@ -957,7 +970,7 @@ class WeilRepModularFormLorentzian(WeilRepModularForm):
         s_0inv = s_0.inverse()
         new_prec = ceil(prec * prec * scale * scale / (-4 * b_norm) + prec)
         if nrows >= 3:
-            v_matrix = _, _, vs_matrix = pari(s_0inv).qfminim(new_prec, flag=2)
+            v_matrix = _, _, vs_matrix = pari(s_0inv).qfminim(4 * new_prec, flag=2)
             vs_list = vs_matrix.sage().columns()
             rb0 = rb.gens()[0]
         elif nrows == 2:
@@ -968,9 +981,9 @@ class WeilRepModularFormLorentzian(WeilRepModularForm):
         negative = lambda v: next(s for s in v if s) < 0
         if not w.is_lorentzian():
             extra_plane = True
-            if k % 2 == 0:
+            if k > 1:
                 y, = PolynomialRing(QQ, 'y').gens()
-                bp = bernoulli_polynomial(y, k)
+                bp = bernoulli_polynomial(y, Integer(k))
                 for i in srange(N):
                     zeta_i = zeta ** i
                     try:
@@ -1078,333 +1091,162 @@ class WeilRepModularFormLorentzian(WeilRepModularForm):
             lift /= sum(zeta**i - zeta**(-i) for i in range(1, (N + 1)//2))
         return OrthogonalModularForm(k, w, lift + C + O(t ** prec), scale=1, weylvec=vector([0]*nrows), qexp_representation=w.lift_qexp_representation)
 
-    def weyl_vector(self):
+    def weyl_vector(self, z = None):
         r"""
         Compute the Weyl vector for the Borcherds lift.
 
-        For lattices of the form L + II(m) + II(n) where w is positive-definite we use Borcherds Theorem 10.4. Otherwise we use a recursive method (which may have bugs and should not be trusted!!)
 
-        OUTPUT: a vector
+        ALGORITHM: If the lattice splits a rescaled hyperbolic plane i.e. L = U(N) + K, then at the cusp corresponding to U(N) we use Borcherds' formula (theorem 10.4 of Automorphic forms with singularities on Grassmannians).
+        At cusps other than U(N) we use the wall crossing formula.
+        If the lattice does not split then we multiply by the input form by a modular form whose theta contraction is 1 and compute the Weyl vector by the pullback trick.
+
+        INPUT:
+        - ``z`` -- (optional) a primitive norm-zero vector to fix as the cusp.
+
+        EXAMPLES::
+
+            sage: from weilrep import *
+            sage: m = OrthogonalModularForms(matrix([[-2]]))
+            sage: X = m.borcherds_input_Qbasis(1, 5)
+            sage: [x.weyl_vector() for x in X]
+            [(1/12), (-1/2), (-1/3)]
+
+            sage: from weilrep import *
+            sage: m = OrthogonalModularForms(diagonal_matrix([-2, 2, 2]))
+            sage: m.borcherds_input_Qbasis(1/2, 5)[3].weyl_vector()
+            (1, 0, 1)
         """
+        from .weilrep import WeilRep
         w = self.weilrep()
-        if w._lifts_have_fourier_jacobi_expansion():
-            S = self.gram_matrix()
-            nrows = S.nrows()
-            M = identity_matrix(nrows)
-            M[-1, 0] = 1
-            X = self.conjugate(M)
-            v = X.__weyl_vector_II()
-            return vector([v[0] + v[-1], v[-1] - v[0]] + list(v[1:-1]))
-        S = w._lorentz_gram_matrix()
-        nrows = Integer(S.nrows())
+        S0 = w._lorentz_gram_matrix()
+        n0 = S0.nrows()
         if not self:
-            return vector([0] * nrows)
-        orth = any(S[0, i] for i in range(1, nrows))
-        if orth:
-            a = w.change_of_basis_matrix()
-            X = self.conjugate(a.transpose())
-            return X.__weyl_vector()
-        return self.__weyl_vector()
-
-    def __weyl_vector(self):
-        r"""
-
-        Auxiliary function for the Weyl vector. This should not be called directly.
-
-        WARNING: this has bugs! it should not be trusted!
-
-        """
-        w = self.weilrep()
-        S = w._lorentz_gram_matrix()
-        nrows = Integer(S.nrows())
-        val = self.valuation(exact=True)
-        # suppose v is a primitive vector. extend_vector computes a matrix M in GL_n(Z) whose left column is v. If v has a denominator then we divide it off first.
-        extend_vector = lambda v: matrix(ZZ, matrix([v]).transpose().echelon_form(transformation=True)[1].inverse())
-        if nrows > 1:
-            N = nrows - 1
-            v = vector(list(self.theta_contraction().__weyl_vector()) + [QQ(0)])
-            u = vector([0] + [1] * N)
-            norm = u * S * u / 2
-            u = -S[0, 0] // 2
-            prime = GCD(norm, u) == 1 and not (norm.is_square() and u.is_square())
-            z = vector([1 + isqrt(4 * norm * (1 / (4 * u) - val))] + [-1] * N)
-            norm = Integer(z * S * z // 2)
-            while (norm >= 0 or is_square(-norm)) or (prime and not is_prime(-norm)):
-                z[0] += 1
-                norm = Integer(z * S * z // 2)
-            u = extend_vector(z)
-            X = self.conjugate(u)
-            while N > 0:
-                X = X.theta_contraction()
-                N -= 1
-            h = X.__weyl_vector()[0]
-            v[-1] = (h - v[:-1] * z[:-1]) / z[-1]
-            return v
-        else:
-            N = -Integer(S[0, 0] / 2)
-            q, = PowerSeriesRing(QQ, 'q').gens()
-            if (N == 1 or N.is_prime()):
-                f = self.fourier_expansion()
-                if val < 0:
-                    L = []
-                    ds = []
-                    for i, x in enumerate(f):
-                        if x[2].valuation() <= 0:
-                            ds.append(x[0])
-                            L.append(i)
-                    indices = [None] * len(ds)
-                    e = w.dual().eisenstein_series(sage_three_half, max(1, 1 - floor(val)), allow_small_weight=True, components=(ds, indices)).fourier_expansion()
-                    s = sum([(f[j][2] * e[j][2] * q ** (floor(f[j][1] + e[j][1])))[0] for j in L])
+            return vector([0] * n0)
+        lex_sign = lambda Sv, seq: next((1 if Sv * s > 0 else -1 for s in seq if Sv * s), 0)
+        prec = max(0, ceil(-self.valuation())) + 2
+        while 1:
+            # adjoin lattices A_1(M) until the lattice is isotropic and of rank at least 3
+            X = self.reduce_precision(min(prec, self.precision()))
+            S = X.gram_matrix()
+            n = n0
+            I = identity_matrix(ZZ, n)
+            target = [-I.column(0)] + [-I.column(i) for i in range(n - 1, 0, -1)]
+            while n < 3 or pari(S).qfsolve() == -1:
+                if n == 1:
+                    M = Integer(-S[0, 0] / 2).squarefree_part()
                 else:
-                    s = f[0][2][0]
-                return vector([s * (1 + N) / 24])
-            i = 0
-            L = []
-            mult = max(1, ceil(Integer(1)/4 - val))
-            j = 1
-            s = isqrt(N)
-            s = s * s == N
-            sqr = False
-            if s:
-                if N % 2:
-                    if -val < 10:
-                        X = WeilRepModularForm(-sage_one_half, matrix([[4]]), [((0,), 0, 4 + 16*q + 56*q**2 + 160*q**3 + 400*q**4 + 928*q**5 + 2016*q**6 + 4160*q**7 + 8248*q**8 + 15792*q**9 + O(q**10)), ((QQ(1)/4,), QQ(-1)/8, 1 - q + q**2 - 2*q**3 + 3*q**4 - 4*q**5 + 5*q**6 - 7*q**7 + 10*q**8 - 13*q**9 + 16*q**10 + O(q**11)), ((QQ(1)/2,), QQ(-1)/2, -8*q - 32*q**2 - 96*q**3 - 256*q**4 - 616*q**5 - 1376*q**6 - 2912*q**7 - 5888*q**8 - 11456*q**9 - 21600*q**10 + O(q**11)), ((QQ(3)/4,), QQ(-1)/8, 1 - q + q**2 - 2*q**3 + 3*q**4 - 4*q**5 + 5*q**6 - 7*q**7 + 10*q**8 - 13*q**9 + 16*q**10 + O(q**11))])
-                    else:
-                        X = WeilRep(matrix([[4]])).nearly_holomorphic_modular_forms_basis(-sage_one_half, 1, ceil(-val))[0]
-                    p_0 = 2
-                elif N % 3:
-                    if -val < 10:
-                        X = WeilRepModularForm(-sage_one_half, matrix([[6]]), [((0,), 0, 2 + 4*q + 12*q**2 + 24*q**3 + 52*q**4 + 96*q**5 + 180*q**6 + 312*q**7 + 540*q**8 + 892*q**9 + O(q**10)), ((QQ(1)/6,), QQ(-1)/12, 1 + 2*q + 5*q**2 + 12*q**3 + 24*q**4 + 46*q**5 + 85*q**6 + 150*q**7 + 257*q**8 + 430*q**9 + 701*q**10 + O(q**11)), ((QQ(1)/3,), QQ(-1)/3, -2*q - 4*q**2 - 10*q**3 - 20*q**4 - 40*q**5 - 72*q**6 - 132*q**7 - 224*q**8 - 380*q**9 - 620*q**10 + O(q**11)), ((QQ(1)/2,), QQ(-3)/4, -2*q - 6*q**2 - 14*q**3 - 30*q**4 - 60*q**5 - 114*q**6 - 206*q**7 - 360*q**8 - 612*q**9 - 1014*q**10 + O(q**11)), ((QQ(2)/3,), QQ(-1)/3, -2*q - 4*q**2 - 10*q**3 - 20*q**4 - 40*q**5 - 72*q**6 - 132*q**7 - 224*q**8 - 380*q**9 - 620*q**10 + O(q**11)), ((QQ(5)/6,), QQ(-1)/12, 1 + 2*q + 5*q**2 + 12*q**3 + 24*q**4 + 46*q**5 + 85*q**6 + 150*q**7 + 257*q**8 + 430*q**9 + 701*q**10 + O(q**11))])
-                    else:
-                        X = WeilRep(matrix([[6]])).nearly_holomorphic_modular_forms_basis(-sage_one_half, 1, ceil(-val))[0]
-                    p_0 = 3
-                else:
-                    sqr = True
-            if sqr or not s:
-                if -val < 10:
-                    X = WeilRepModularForm(-sage_one_half, matrix([[2]]), [((0,), 0, 10 + 108*q + 808*q**2 + 4016*q**3 + 16524*q**4 + 58640*q**5 + 188304*q**6 + 556416*q**7 + 1541096*q**8 + 4038780*q**9 + O(q**10)), ((QQ(1)/2,), QQ(-1)/4, 1 - 64*q - 513*q**2 - 2752*q**3 - 11775*q**4 - 43200*q**5 - 141826*q**6 - 427264*q**7 - 1201149*q**8 - 3189120*q**9 - 8067588*q**10 + O(q**11))])
-                else:
-                    X = WeilRep(matrix([[2]])).nearly_holomorphic_modular_forms_basis(-sage_one_half, 1, ceil(-val))[0]
-                p_0 = 1
-            X = self * X
-            m = X.valuation(exact=True)
-            Xcoeff = X.principal_part_coefficients()
-            e = X.weilrep().dual().eisenstein_series(2, ceil(-m), allow_small_weight=True).coefficients()
-            scale = 1 + isqrt(p_0 / N - m) + sum(e[tuple(list(g[:-1]) + [-g[-1]])] * n / 24 for g, n in Xcoeff.items() if n < 0 and tuple(list(g[:-1]) + [-g[-1]]) in e.keys())  # dubious
-            v = []
-            h = [None] * 2
-            bound = 2
-            j = ceil(scale)
-            while i < bound:  # we can raise this bound for some redundant checks that the weyl vector is correct
-                jN = j * j * N
-                for f in range(1, 1 + ceil(j / scale)):
-                    norm = f * f * p_0 - jN
-                    if norm < 0 and norm.is_squarefree():
-                        if sqr or is_prime(-norm):
-                            y = vector([j, -f])
-                            v.append(y)
-                            L.append(extend_vector(y))
-                            i += 1
-                    if i == bound:
+                    M = next((M for M in srange(1, 50) if pari(block_diagonal_matrix([S, matrix([[2 * M]])])).qfsolve() == -1), 1)
+                p = max(X.precision(), 1) + 1
+                psi = WeilRep(matrix([[2]])).nearly_holomorphic_modular_forms_basis(-1/2, 1/4, M * p + M + 1)[0]
+                if M > 1:
+                    psi = psi.hecke_V(M)
+                X = X * (psi * M / (12 * sum(divisors(M))) )
+                S = X.gram_matrix()
+                n += 1
+                target = [vector(list(s) + [0]) for s in target] + [-vector([0] * (n - 1) + [1])]
+            S_inv = S.inverse()
+            P = vector(QQ, target[0])
+            SP = S * P
+            # choose isotropic vectors e, f with e*P > 0 and f*P < 0
+            split = lambda e, f: matrix(ZZ, [e] + matrix(ZZ, [S * e, S * f]).transpose().kernel().basis_matrix().LLL().rows() + [f]).transpose()
+            B = None
+            if z is None:
+                G = S - 2 * matrix(QQ, SP).transpose() * matrix(QQ, SP) / (P * SP)  # majorant at P
+                d = denominator(G)
+                bound = 2 * d
+                for _ in range(6):
+                    _, _, vs = pari(matrix(ZZ, d * G)).qfminim(bound)
+                    iso = [vector(ZZ, v) for v in vs.sage().columns()]
+                    iso = [v if v * SP < 0 else -v for v in iso if not v * S * v]
+                    pairs = [(abs(split(-u, v).determinant()), -(u * SP) * (v * SP) / (u * S * v), i, j) for i, v in enumerate(iso) for j, u in enumerate(iso[:i]) if u * S * v]
+                    if pairs:
+                        _, _, i, j = min(pairs)
+                        B = split(-iso[j], iso[i])
                         break
-                j += 1
-            for j, a in enumerate(L):
-                x = X.conjugate(a).theta_contraction()
-                h[j] = QQ(x.__weyl_vector()[0])
-            return vector([(matrix(v).solve_right(vector(h)) * Integer(p_0) / 12)[0]])
-
-    def __weyl_vector_II(self):
-        r"""
-
-        Auxiliary function for the Weyl vector. This should not be called directly.
-
-        """
-        S = self.gram_matrix()
-        nrows = S.nrows()
-        N = S[0, -1]
-        XK = self.reduce_lattice(z=vector([1] + [0]*(nrows - 1)), z_prime=vector([0]*(nrows - 1) + [Integer(1) / N]))
-        val = self.valuation()
-        K = S[1:-1, 1:-1]
-        K_inv = K.inverse()
-        if XK:
-            Theta_K = WeilRep(-K).theta_series(1 - val)
-        else:
-            Theta_K = WeilRep(-K).zero(K.nrows()/2, 1-val)
-        Xcoeff = self.principal_part_coefficients()
-        rho = vector([0] * (nrows - 2))
-        rho_z = 0
-        negative = lambda v: next(s for s in reversed(v) if s) < 0
-        try:
-            _, _, vs_matrix = pari(K_inv).qfminim(1 - val, flag=2)
-            vs_list = vs_matrix.sage().columns()
-        except PariError:
-            vs_list = [vector([n]) for n in range(1, isqrt(2 * K[0, 0] * (-val)) + 1)]
-        for v in vs_list:
-            y = list(map(frac, K_inv * v))
-            if negative(v):
-                v *= -1
-            v_norm = -v * K_inv * v / 2
-            try:
-                rho += Xcoeff[tuple([0] + y + [0, v_norm])] * v
-            except KeyError:
-                pass
-            for i in srange(N):
-                j = i / N
-                try:
-                    c = Xcoeff[tuple([j] + y + [0, v_norm])]
-                    rho_z += c * (j * (j - 1) + Integer(1) / 6) / 2
-                except KeyError:
-                    pass
-        for i in srange(N):
-            j = i / N
-            try:
-                c = Xcoeff[tuple([j] + [0]*nrows)]
-                rho_z += c * (j * (j - 1) + Integer(1) / 6) / 4
-            except KeyError:
-                pass
-        e2 = eisenstein_series_qexp(2, 1 - val)
-        rho_z_prime = -((XK & Theta_K) * e2)[0]
-        return vector([rho_z_prime] + list(rho/2) + [N * rho_z])
-
-    def weyl_vector_III(self, z):
-        val = self.valuation()
-        w = self.weilrep()
-        s = w.gram_matrix()
-        nrows = s.nrows()
-        sz = s * z
-
-        def xgcd_v(x):  # xgcd for more than two arguments
-            if len(x) > 1:
-                g, a = xgcd_v(x[:-1])
-                if g == 1:
-                    return g, vector(list(a) + [0])
-                new_g, s, t = XGCD(g, x[-1])
-                return new_g, vector(list(a * s) + [t])
-            return x[0], vector([1])
-        _, zeta = xgcd_v(sz)
-        _, sz_prime = xgcd_v(z)
-        z_prime, szeta, n = s.inverse() * sz_prime, s * zeta, sz * zeta
-        zeta_norm, z_prime_norm = zeta * szeta, z_prime * sz_prime
-        z_mod = z_prime - z_prime_norm * z
-        zeta_K = zeta - n * z_mod - (szeta * z_prime) * z
-        k = matrix(matrix([sz, sz_prime]).transpose().integer_kernel().basis())
-        try:
-            k_k = k * s * k.transpose()
-            k_k_inv = k_k.inverse()
-        except TypeError:
-            k_k = matrix([])
-            k_k_inv = k_k
-        w_k = WeilRep(k_k)
-        theta = w_k.dual().theta_series(1 - val)
-        Xcoeff = self.principal_part_coefficients()
-        try:
-            w_k.lift_qexp_representation = w.lift_qexp_representation
-        except AttributeError:
-            pass
-        ds_k_dict, ds_k, ds = w_k.ds_dict(), w_k.ds(), w.ds()
-        Y = [None] * len(ds_k)
-        X = self.fourier_expansion()
-        r, q = X[0][2].parent().objgen()
-        prec = self.precision()
-        r_dict = {}
-        for i, g in enumerate(ds):
-            gsz = Integer(g * sz)
-            if not gsz % n:
-                g_k = g - gsz * z_mod - (g * sz_prime) * z
-                pg = g_k - gsz * zeta_K / n
-                try:
-                    pg = vector(map(frac, k.solve_left(pg)))
-                except ValueError:
-                    pg = vector([])
-                j = ds_k_dict[tuple(pg)]
-                if Y[j] is None:
-                    Y[j] = [pg, -frac(pg * k_k * pg / 2), X[i][2]]
+                    bound *= 4
                 else:
-                    Y[j][2] += X[i][2]
-                g = tuple(g)
-                try:
-                    r_dict[g].append(i)
-                except KeyError:
-                    r_dict[g] = [i]
-        for j, g in enumerate(ds_k):
-            if Y[j] is None:
-                o = -frac(g * k_k * g / 2)
-                Y[j] = g, o, r.O(prec - floor(o))
-        x = WeilRepModularForm(self.weight(), k_k, Y, w_k)
-        e2 = eisenstein_series_qexp(2, 1 - val)
-        rho_z_prime = -((x & theta) * e2)[0]
-        negative = lambda v: next(s for s in reversed(v) if s) < 0
-        try:
-            _, _, vs_matrix = pari(k_k_inv).qfminim(1 - val, flag=2)
-            vs_list = vs_matrix.sage().columns()
-        except PariError:
-            vs_list = [vector([n]) for n in range(1, isqrt(2 * k_k[0, 0] * (-val)) + 1)]
-        rho_z = -rho_z_prime * z_prime_norm
-        rho = vector([0] * (nrows - 2))
-        for v in vs_list:
-            y = list(map(frac, k_k_inv * v))
-            if negative(v):
-                v *= -1
-            v_norm = -v * k_k_inv * v / 2
-            L = r_dict[tuple(y)]
-            for i in L:
-                g = ds[i]
-                j = frac(g * sz_prime)
-                try:
-                    c = Xcoeff[tuple(list(g) + [v_norm])]
-                    rho_z += c * (j * (j - 1) + Integer(1) / 6) / 2
-                    if not j:
-                        rho += c * v
-                except KeyError:
-                    pass
-        try:
-            c = Xcoeff[tuple([0] * (nrows + 1))]
-            rho_z += c / 24
-        except KeyError:
-            pass
-        v = rho_z * z + rho_z_prime * z_prime
-        print('z, rho_z:', z, rho_z)
-        print('z_prime, rho_z_prime:', z_prime, rho_z_prime)
-        try:
-            return v - k * k_k_inv * rho / 2
-        except TypeError:
-            return v
+                    z = pari(S).qfsolve().sage()
+                    z = z.columns()[0] if hasattr(z, 'columns') else z
+            if B is None:
+                z = vector(QQ, list(z) + [0] * (n - len(z)))
+                z = vector(ZZ, z * denominator(z) / GCD(list(z * denominator(z))))
+                if z * SP < 0:
+                    z = -z
+                D, U, V = matrix(ZZ, [S * z]).smith_form()
+                y = U[0, 0] * V.column(0)  # (y, z) = gcd of the entries of S * z
+                z2 = D[0, 0] * y - (y * S * y / 2) * z
+                z2 = vector(ZZ, z2 / GCD(list(z2)))
+                B = split(z, -z2 if z2 * SP > 0 else z2)
+            SB = B.transpose() * S * B
+            N = SB[0, -1]
+            K = SB[1:-1, 1:-1]
+            r = K.nrows()
+            K_inv = K.inverse()
+            to_L = (B.transpose() * S).inverse()
+            XB = X.conjugate(B, w = WeilRep(SB))
+            XK = XB.reduce_lattice(z=vector([1] + [0] * (n - 1)), z_prime=vector([0] * (n - 1) + [Integer(1) / N]))
+            if XB.precision() >= 1 and XK.precision() >= 1:
+                break
+            if prec >= self.precision():
+                raise ValueError('Insufficient precision for the Weyl vector')
+            prec *= 2
+        coeffs = X.principal_part_coefficients()
+        norms = set(-g[-1] for g, c in coeffs.items() if c and g[-1] < 0)
+        m_max = max(norms, default=1)
+        XBcoeff = XB.principal_part_coefficients()
+        XKcoeff = XK.coefficients()
+        val_K = min(XB.valuation(), XK.valuation())
+        e2 = eisenstein_series_qexp(2, 2 - floor(val_K))
+        d = lcm([x.denominator() for x in K_inv.list()])
+        _, _, vs = pari(matrix(ZZ, d * K_inv)).qfminim(floor(d * (2 - 2 * val_K)))
+        K_vectors = {QQ(0): [vector(ZZ, [0] * r)]}  # vectors S_K * lambda, lambda in K', sorted by q(lambda)
+        rho_e = sum(XKcoeff.get(tuple([0] * r + [m]), 0) * e2[-m] for m in srange(floor(val_K), 1))  # constant term of <X_K, Theta_K> * E_2
+        rho_K = vector(QQ, [0] * r)
+        rho_f = sum(XBcoeff.get(tuple([i / N] + [0] * n), 0) * bernoulli_polynomial(i / N, 2) / 4 for i in srange(N))
+        for v0 in vs.sage().columns():
+            for v in (vector(ZZ, v0), -vector(ZZ, v0)):
+                y = [frac(x) for x in K_inv * v]
+                h = v * K_inv * v / 2
+                K_vectors.setdefault(h, []).append(v)
+                rho_e += sum(XKcoeff.get(tuple(y + [-h - j]), 0) * e2[j] for j in srange(floor(-h - val_K) + 1))
+                if next(s for s in reversed(v) if s) > 0:
+                    for i in srange(N):
+                        c = XBcoeff.get(tuple([i / N] + y + [0, -h]), 0)
+                        rho_K += c * (1 - 2 * frac(-i / N)) * v / 2
+                        rho_f += c * bernoulli_polynomial(i / N, 2) / 2
+        rho = to_L * vector([rho_e] + list(rho_K) + [N * rho_f])
+        # go along the path f-e*t (t=0 to c := e*P / |f*P|), keep track of wall crossing r^{\perp}
+        e, f = B.column(0), B.column(n - 1)
+        eps = 1 / (N * m_max + 1)
+        seq = [-e + eps * f] + [-k for k in reversed(B.columns()[1:-1])]
+        C = (e * SP) / abs(f * SP)
+        mid = [-e + C * f] + target[1:]
+        walls = []
+        for m in norms:
+            walls.extend(vector([0] + list(v) + [0]) for v in K_vectors.get(m, []))
+            for p_e in srange(1, isqrt(floor(C * N * m)) + 1):
+                for p_f in srange(ceil(p_e / C), floor(N * m / p_e) + 1):
+                    for v in K_vectors.get(m - p_e * p_f / N, []):
+                        walls.extend([vector([p_e] + list(v) + [p_f]), vector([-p_e] + list(-v) + [-p_f])])
+        # (4b) wall crossing from -e + C*f to P.
+        P1 = vector(QQ, mid[0])
+        n1, n2, n12 = P1 * S * P1, P * SP, P1 * SP
+        G = S_inv - 2 * matrix(QQ, P1).transpose() * matrix(QQ, P1) / n1
+        d = lcm([x.denominator() for x in G.list()])
+        if norms:
+            _, _, vs = pari(matrix(ZZ, d * G)).qfminim(floor(d * 8 * m_max * n12 * n12 / (n1 * n2)))
+            vs = [vector(ZZ, v) for v in vs.sage().columns()]
+        else:
+            vs = []
+        crossings = [(seq, mid, S * to_L * p) for p in walls] + [(mid, target, v if lex_sign(v, mid) > 0 else -v) for v in vs]
+        for seq1, seq2, v in crossings:
+            if all(x in ZZ for x in v) and lex_sign(v, seq1) > 0 and lex_sign(v, seq2) < 0:
+                lamb = S_inv * v
+                rho += coeffs.get(tuple([frac(x) for x in lamb] + [-(v * lamb) / 2]), 0) * lamb
+        T = w.change_of_basis_matrix() * S0
+        T.rescale_row(0, -1)
+        return T * rho[:n0]
 
-    def weyl_vector_IV(self):
-        S = self.gram_matrix()
-        nrows = S.nrows()
-        N = -(S[0, 0] // 2)
-        A1 = matrix([[2]])
-        # D4 = CartanMatrix(['D', 4])
-        v = QuadraticForm(QQ, A1).solve(N)
-        # v = QuadraticForm(QQ, D4).solve(N)
-        # big_S = block_diagonal_matrix([S, D4])
-        big_S = block_diagonal_matrix([S, A1])
-        v1 = vector([1] + [0] * (nrows - 1) + list(v))
-        v2 = vector([-1] + [0] * (nrows - 1) + list(v))
-        # b = matrix(ZZ, matrix(ZZ, [v1, v2]).transpose().echelon_form(transformation = True)[1].inverse())
-        b = matrix(ZZ, [big_S * v1, big_S * v2]).transpose().integer_kernel().basis_matrix()
-        b = matrix(ZZ, [v1] + b.rows() + [v2]).transpose()
-        # psi = OrthogonalModularForms(D4).borcherds_input_Qbasis(Integer(1)/2, self.precision())[0]
-        psi = OrthogonalModularForms(A1).borcherds_input_Qbasis(Integer(1)/2, self.precision())[0]
-        X = (self * psi).conjugate(b)
-        S_conj = X.gram_matrix()
-        N, S_conj = S_conj[0, -1], S_conj[1:-1, 1:-1]
-        w = WeilRep(S_conj) + II(N)
-        S_conj = w.gram_matrix()
-        X = WeilRepModularForm(X.weight(), X.gram_matrix(), X.fourier_expansion(), weilrep=w)
-        v = X.__weyl_vector_II()
-        print('v:', v)
-        return b, S_conj.inverse() * v
-        # return b.inverse()*vector([v[0] + v[-1], v[-1] - v[0]] + list(v[1:-1]))
-        # z = QuadraticForm(QQ, S).solve(0)
-        # a = extend_vector([z])
-        # a1 = a[:,1:
-        # S1 = a1.transpose() * S * a1
-        # z_prime = a1 * QuadraticForm(QQ, S1).solve(0)
-        # N = z * S * z_prime
-        # b = extend_vector([z, z_prime])
-        return b, big_S
 
     def borcherds_lift(self, prec=None, omit_weyl_vector=False, weyl_vector=None, verbose=False):
         r"""
@@ -1465,7 +1307,7 @@ class WeilRepModularFormLorentzian(WeilRepModularForm):
         S = w._lorentz_gram_matrix()
         s_0 = w.orthogonalized_gram_matrix()
         nrows = Integer(S.nrows())
-        N = w._N()
+        N = Integer(w._N())
         if N <= 2:
             K = QQ
             if N == 1:
@@ -1510,7 +1352,7 @@ class WeilRepModularFormLorentzian(WeilRepModularForm):
         s_0inv = s_0.inverse()
         new_prec = ceil(prec * (prec * scale * scale / (-4 * b_norm) + 2))
         if nrows >= 3:
-            v_matrix = _, _, vs_matrix = pari(s_0inv).qfminim(new_prec, flag=2)
+            v_matrix = _, _, vs_matrix = pari(s_0inv).qfminim(4 * new_prec, flag=2)
             vs_list = vs_matrix.sage().columns()
             rb0 = rb.gens()[0]
         elif nrows == 2:
@@ -1520,6 +1362,7 @@ class WeilRepModularFormLorentzian(WeilRepModularForm):
         h = O(t ** prec)
         log_f = h
         const_f = rb_x(1)
+        den_f = rb_x(1)
         val = self.valuation(exact=True)
         excluded_vectors = set()
         rpoly, tpoly = PolynomialRing(K, 'tpoly').objgen()
@@ -1657,12 +1500,11 @@ class WeilRepModularFormLorentzian(WeilRepModularForm):
                                                 pass
                             except KeyError:
                                 pass
-                try:
-                    const_f *= rb_x(rpoly(p).subs({tpoly: m}))
-                    if verbose:
-                        print('Multiplying by: %s' % rb_x(rpoly(p).subs({tpoly: m})))
-                except TypeError:
-                    const_f *= rpoly_ff(p).subs({tpoly: m})
+                p = rpoly_ff(p)
+                const_f *= rb_x(p.numerator()(m))
+                den_f *= rb_x(p.denominator()(m))
+                if verbose and p != 1:
+                    print('Multiplying by: (%s) / (%s)' % (p.numerator()(m), p.denominator()(m)))
         v = a.rows()[0]
         norm_v = v * S * v / 2
         for j in srange(1, prec):
@@ -1703,7 +1545,7 @@ class WeilRepModularFormLorentzian(WeilRepModularForm):
                     weyl_monomial *= rb0**weyl_vector[-1]
         if extra_plane and N > 1:
             C = Integer(1)
-            for i in srange(1, N // 2):
+            for i in srange(1, (N + 1) // 2):  # all 0 < i < N/2 (srange(1, N // 2) missed i = (N - 1)/2 for odd N)
                 try:
                     c = Integer(coeffs[tuple([i / N] + [0] * (nrows + 2))])
                     C *= (1 - zeta**i)**c
@@ -1716,7 +1558,22 @@ class WeilRepModularFormLorentzian(WeilRepModularForm):
                 pass
             const_f *= C
         f = exp(log_f) * const_f
-        return OrthogonalModularForm(k, w, f.V(d) * weyl_monomial * (t ** weyl_vector[0]), scale=d, weylvec=weyl_vector, qexp_representation=w.lift_qexp_representation, ppcoeffs=self.principal_part_coefficients())
+        f = f.V(d) * weyl_monomial * (t ** weyl_vector[0])
+        if den_f != 1:
+            # fix to handle poles
+            if nrows >= 3 and all(e == 0 for e in den_f.exponents()):
+                s_f = FractionField(PolynomialRing(K, rb.variable_names()))
+                r_f = LaurentPolynomialRing(s_f, 'x')
+                conv = lambda y: r_f({e: s_f(c) for e, c in y.dict().items()})
+            else:
+                r_f = FractionField(rb_x)
+                conv = r_f
+            den_f = conv(den_f)
+            if f in PowerSeriesRing(rb_x, 't'):
+                f = PowerSeriesRing(r_f, 't')([conv(y) / den_f for y in f.padded_list(f.prec())]).add_bigoh(f.prec())
+            else:
+                f = LaurentSeriesRing(r_f, 't')([conv(y) / den_f for y in f.list()], f.valuation()).add_bigoh(f.prec())
+        return OrthogonalModularForm(k, w, f, scale=d, weylvec=weyl_vector, qexp_representation=w.lift_qexp_representation, ppcoeffs=self.principal_part_coefficients())
 
 
 class WeilRepLorentzianPlusII(WeilRepLorentzian):

@@ -27,13 +27,13 @@ from copy import copy
 from itertools import product
 
 from sage.arith.functions import lcm
-from sage.arith.misc import bernoulli, divisors, euler_phi, factor, fundamental_discriminant, GCD, is_prime, is_square, kronecker_symbol, moebius, next_prime, prime_divisors, valuation, XGCD
+from sage.arith.misc import bernoulli, divisors, euler_phi, factor, fundamental_discriminant, GCD, inverse_mod, is_prime, is_square, kronecker_symbol, moebius, next_prime, prime_divisors, valuation, XGCD
 from sage.arith.srange import srange
 from sage.combinat.root_system.cartan_matrix import CartanMatrix
 from sage.functions.gamma import gamma
 from sage.functions.generalized import sgn
 from sage.functions.log import log
-from sage.functions.other import ceil, floor, frac, sqrt
+from sage.functions.other import ceil, factorial, floor, frac, sqrt
 from sage.functions.transcendental import zeta
 from sage.functions.trig import cos
 from sage.matrix.constructor import matrix
@@ -60,7 +60,7 @@ from sage.rings.infinity import Infinity
 from sage.rings.integer import Integer
 from sage.rings.integer_ring import ZZ
 from sage.rings.monomials import monomials
-from sage.rings.number_field.number_field import NumberField
+from sage.rings.number_field.number_field import CyclotomicField, NumberField
 from sage.rings.polynomial.polynomial_ring_constructor import PolynomialRing
 from sage.rings.power_series_ring import PowerSeriesRing
 from sage.rings.rational_field import QQ
@@ -70,7 +70,7 @@ from sage.symbolic.ring import SR
 
 from .eisenstein_series import *
 from .mock import WeilRepMockModularForm, WeilRepQuasiModularForm
-from .morphisms import WeilRepAutomorphism, WeilRepAutomorphismGroup, WeilRepMorphism
+from .morphisms import WeilRepAutomorphism, WeilRepAutomorphismGroup, WeilRepMorphism, fast_orthogonal_group, orthogonal_group_matrices
 from .weilrep_misc import QuadraticLFunction
 from .weilrep_modular_forms_class import EtaCharacterPower, smf, WeilRepModularForm, WeilRepModularFormsBasis, WeilRepModularFormWithCharacter
 
@@ -927,232 +927,8 @@ class WeilRep:
             raise ValueError('This modular form does not lie in the correct plus/minus subspace')
         return WeilRepModularForm(mf.weight(), self.gram_matrix(), Y, weilrep=self)
 
-    def eisenstein_newform(self, k, b, prec, allow_small_weight=False, print_exact=False):
-        ## WARNING!! This is not fully tested and very likely has bugs!! it is also slow! ##
-        r"""
-        Compute Eisenstein newforms.
-
-        This computes the sum:
-        \sum_{\chi} E_{k, \beta, \chi}
-        over all primitive Dirichlet characters \chi modulo the denominator of \beta.
-
-        ALGORITHM: We use the formula of Theorem 1.4 of [Sch] for the Eisenstein series with character E_{k, \beta, \chi}. Their Fourier coefficients are computed numerically. We recover the (rational) power series using known bounds on the denominators of the Fourier coefficients.
-
-        INPUT:
-        - ``k`` -- the weight
-        - ``b`` -- a vector in self's discriminant group
-        - ``prec`` -- the precision
-        - ``allow_small_weight`` -- boolean (default False); if True then we do not check whether the weight is > 2
-        - ``print_exact`` -- boolean (default False); if True then print some debugging information
-
-        EXAMPLES::
-
-            sage: from weilrep import WeilRep
-            sage: WeilRep(matrix([[18]])).eisenstein_newform(5/2, vector([1/3]), 5)
-            [(0), O(q^5)]
-            [(1/18), 72*q^(35/36) + 120*q^(71/36) + 396*q^(107/36) + 384*q^(143/36) + 804*q^(179/36) + O(q^(215/36))]
-            [(1/9), -54*q^(8/9) - 156*q^(17/9) - 276*q^(26/9) - 504*q^(35/9) - 660*q^(44/9) + O(q^(53/9))]
-            [(1/6), -4*q^(3/4) + 24*q^(7/4) - 36*q^(11/4) - 48*q^(15/4) + 168*q^(19/4) + O(q^(23/4))]
-            [(2/9), 24*q^(5/9) + 108*q^(14/9) + 264*q^(23/9) + 438*q^(32/9) + 540*q^(41/9) + O(q^(50/9))]
-            [(5/18), -12*q^(11/36) - 72*q^(47/36) - 276*q^(83/36) - 264*q^(119/36) - 672*q^(155/36) + O(q^(191/36))]
-            [(1/3), 2 - 12*q + 18*q^2 + 28*q^3 - 108*q^4 + O(q^5)]
-            [(7/18), 24*q^(23/36) + 156*q^(59/36) + 192*q^(95/36) + 516*q^(131/36) + 480*q^(167/36) + O(q^(203/36))]
-            [(4/9), -6*q^(2/9) - 84*q^(11/9) - 216*q^(20/9) - 312*q^(29/9) - 528*q^(38/9) + O(q^(47/9))]
-            [(1/2), O(q^(23/4))]
-            [(5/9), 6*q^(2/9) + 84*q^(11/9) + 216*q^(20/9) + 312*q^(29/9) + 528*q^(38/9) + O(q^(47/9))]
-            [(11/18), -24*q^(23/36) - 156*q^(59/36) - 192*q^(95/36) - 516*q^(131/36) - 480*q^(167/36) + O(q^(203/36))]
-            [(2/3), -2 + 12*q - 18*q^2 - 28*q^3 + 108*q^4 + O(q^5)]
-            [(13/18), 12*q^(11/36) + 72*q^(47/36) + 276*q^(83/36) + 264*q^(119/36) + 672*q^(155/36) + O(q^(191/36))]
-            [(7/9), -24*q^(5/9) - 108*q^(14/9) - 264*q^(23/9) - 438*q^(32/9) - 540*q^(41/9) + O(q^(50/9))]
-            [(5/6), 4*q^(3/4) - 24*q^(7/4) + 36*q^(11/4) + 48*q^(15/4) - 168*q^(19/4) + O(q^(23/4))]
-            [(8/9), 54*q^(8/9) + 156*q^(17/9) + 276*q^(26/9) + 504*q^(35/9) + 660*q^(44/9) + O(q^(53/9))]
-            [(17/18), -72*q^(35/36) - 120*q^(71/36) - 396*q^(107/36) - 384*q^(143/36) - 804*q^(179/36) + O(q^(215/36))]
-        """
-
-        def l_value(k, psi0):
-            psi = psi0.primitive_character()
-            f_psi = psi.conductor()
-            l_value_bar = CC(-psi.bar().bernoulli(k) / k)
-            delta = psi.is_odd()
-            L_val = l_value_bar * (2 * RRpi / f_psi)**k * CC(psi.gauss_sum_numerical(prec=lazy_bound)) / (2 * CC(1j)**delta * RR(cos(math.pi * (k - delta) / 2)) * RR(k).gamma())
-            for p in prime_divisors(psi0.modulus() / f_psi):
-                L_val = L_val * (1 - psi(p) / (p ** k))
-            return L_val
-
-        def lazy_l_value(g, n, S, p, k, u=None):
-            L = 2 * g * S
-            c = g * S * g + 2*n
-            return L_values(2 * g * S, [c], S, p, k, t=u)[0]
-        #check input
-        prec = ceil(prec)
-        if prec <= 0:
-            raise ValueError('Precision must be at least 0')
-        if k <= 2 and not allow_small_weight and (k < 2 or self.discriminant().is_squarefree()):
-            raise ValueError('Weight must be at least 5/2')
-        symm = self.is_symmetric_weight(k)
-        if symm is None:
-            raise ValueError('Invalid weight in Eisenstein series')
-        #setup
-        S = self.gram_matrix()
-        e = S.nrows()
-        if e % 2:
-            denom = lcm([2*k-1, self.discriminant(), max(bernoulli(Integer(2*k - 1)).numerator(), 1)])
-            for p in self.discriminant().prime_divisors():
-                denom = lcm(denom, p ** (Integer(2*k - 1)) - 1)
-        else:
-            denom = lcm([k, self.discriminant(), max(bernoulli(k).numerator(), 1)])
-            for p in self.discriminant().prime_divisors():
-                denom = lcm(denom, p ** k - 1)
-        if print_exact:
-            print('denominator: ', denom)
-        lazy_bound = max(4 * ceil(log(prec + 2) * (k - 1) + log(denom) + log(60) + log(k+1)), 53)
-        RR = RealField(lazy_bound)
-        CC = RR.complex_field()
-        N_b = denominator(b)
-        N_b_factor = factor(N_b)
-        chi_list = [chi for chi in DirichletGroup(N_b) if chi.is_primitive() and chi.is_even() == symm]
-        if not chi_list:
-            raise ValueError('Not a newform')
-        chi_decompositions = [chi.decomposition() for chi in chi_list]
-        chi_gauss_sums = [chi.gauss_sum_numerical(prec=lazy_bound) for chi in chi_list]
-        ds = self.ds()
-        indices = self.rds(indices=True)
-        discr = self.discriminant()
-        sqrt_discr = sqrt(RR(discr))
-        RRpi = RR.pi()
-        RRgamma_k = RR(k).gamma()
-        first_factor = (RR(2) ** (k+1)) * RRpi**k * CC(1j) ** (k + self.signature() / 2) / (sqrt_discr * RRgamma_k)
-        norm_list = self.norm_list()
-        RPoly, t = PolynomialRing(QQ, 't').objgen()
-        X = []
-        R, q = PowerSeriesRing(QQ, 'q').objgen()
-        for i, g in enumerate(ds):
-            if indices[i] is None:
-                offset = norm_list[i]
-                prec_g = prec - floor(offset)
-                coeff_list = []
-                N_bSg = Integer(N_b * (b * S * g))
-                gcd_b_gb = GCD(N_b, N_bSg)
-                N_g = prod([p ** d for p, d in factor(N_b) if gcd_b_gb % p == 0])
-                N_g_prime = N_b // N_g
-                D_g = DirichletGroup(N_g)
-                D_g_prime = DirichletGroup(N_g_prime)
-                chi_g_list = [prod([D_g(psi) for psi in chi_decompositions[i] if N_g % psi.modulus() == 0]) for i in range(len(chi_list))]
-                L_s = [[D_g_prime(psi) for psi in chi_decompositions[i] if N_g % psi.modulus()] for i in range(len(chi_list))]
-                chi_g_prime_list = [prod(L) if L else lambda x:1 for L in L_s]
-                eps_factors = [chi_gauss_sums[i] * chi_g_prime(N_bSg)**(-1) / N_g for i, chi_g_prime in enumerate(chi_g_prime_list)]
-                for n_ceil in range(1, prec_g):
-                    n = n_ceil + offset
-                    front_factor = first_factor * RR(n) ** (k-1)
-                    D = Integer(2 * N_g * N_g * n * S.determinant())
-                    bad_primes = (D).prime_divisors()
-                    if e % 2 == 1:
-                        D0 = fundamental_discriminant(D * (-1)**((e+1)/2))
-                    else:
-                        D0 = fundamental_discriminant((-1)**(e/2) * S.determinant())
-                    main_terms = [RR(1)]*len(chi_list)
-                    chi0 = kronecker_character(D0)
-                    for p in bad_primes:
-                        main_term_L_val = lazy_l_value(g, n, S, p, k, u=t)
-                        p_power = p ** Integer(1 + e/2 - k)
-                        Euler_factors = [CC(main_term_L_val(chi(p)*p_power)) if chi(p) else 1 for chi in chi_list]
-                        chi0_p = CC(chi0(p))
-                        if e % 2:
-                            p_pow_2 = RR(p ** Integer(1 / 2 - k))
-                            for i in range(len(chi_list)):
-                                chi_p = CC(chi_list[i](p))
-                                main_terms[i] *= ((1 - chi_p * chi0_p * p_pow_2) * Euler_factors[i] / (1 - (chi_p * p_pow_2) ** 2))#.n()
-                        else:
-                            for i in range(len(chi_list)):
-                                main_terms[i] *= Euler_factors[i] / (1 - chi_list[i](p) * chi0_p * (p ** (-k)))
-                    if e % 2:
-                        for i, chi in enumerate(chi_list):
-                            G = DirichletGroup(lcm(chi.modulus(), chi0.modulus()))
-                            main_terms[i] *= CC(l_value(Integer(k - sage_one_half), G(chi)*G(chi0)))
-                            main_terms[i] /= CC(l_value(Integer(2*k - 1), chi * chi))
-                    else:
-                        for i, chi in enumerate(chi_list):
-                            G = DirichletGroup(lcm(chi.modulus(), chi0.modulus()))
-                            main_terms[i] /= CC(l_value(Integer(k), G(chi)*G(chi0)))
-                    finite_parts = [1 for _ in chi_list]
-                    for p in prime_divisors(gcd_b_gb):
-                        p_sum = 0
-                        p_power_N_b = p ** (N_b.valuation(p))
-                        vp_g = gcd_b_gb.valuation(p)
-                        w_p = 1 + 2 * (2*N_b * N_g * n).valuation(p)
-                        N_g_over_p = N_g / (p ** N_g.valuation(p))
-                        Dp_prime = DirichletGroup(N_g_over_p)
-                        Dp = DirichletGroup(p ** N_g.valuation(p))
-                        L_s = [[Dp_prime(psi) for psi in chi_decomposition if not N_g_over_p % psi.modulus()] for chi_decomposition in chi_decompositions]
-                        chi_p_prime_list = [prod(L) if L else lambda x:1 for L in L_s]
-                        chi_p_list = [prod([Dp(psi) for psi in chi_decomposition if not psi.modulus() % p]) for chi_decomposition in chi_decompositions]
-                        s = vector([0] * len(chi_list))
-                        for alpha in range(w_p + 1):
-                            p_alpha = p ** alpha
-                            p_pow_list = [CC(chi_p_prime(p_alpha)) * (p_alpha ** (1 - e/2 - k)) for chi_p_prime in chi_p_prime_list]
-                            p_e_alpha = (p_alpha ** e) / p
-                            s_alpha = vector([0]*len(chi_list))
-                            for v in range(p_power_N_b):
-                                new_g = g - v * (N_b // p_power_N_b) * b
-                                for u in range(p_power_N_b):
-                                    if u % p:
-                                        LvalueSeries = RPoly(lazy_l_value(new_g, n + p_alpha * v * u / p_power_N_b, S, p, k, u=t))
-                                        s_alpha += CC(p_e_alpha * (p * LvalueSeries[alpha] - LvalueSeries[alpha - 1])) * vector(CC(chi_p.bar()(u)) for chi_p in chi_p_list)
-                            s = s + vector(p_pow_list[i] * s_alpha[i] for i in range(len(p_pow_list)))
-                        for i in range(len(finite_parts)):
-                            finite_parts[i] *= s[i]
-                    coeff = (front_factor * sum(eps_factors[i] * main_terms[i] * finite_parts[i] for i in range(len(chi_list))))
-                    coeff_numerator = RR(coeff.real()) * denom
-                    if print_exact:
-                        print(g, n, 'exact: ', coeff_numerator, front_factor.n(), eps_factors[0].n(), main_terms[0].n(), finite_parts[0].n())
-                    coeff = round(coeff_numerator) / denom
-                    coeff_list.append(coeff)
-                f = q * R(coeff_list) + O(q ** prec_g)
-                const_term = Integer(0)
-                for n in range(N_b):
-                    if denominator(g - n * b) == 1:
-                        const_term = const_term + 2 * sum(chi(n).n() for chi in chi_list)
-                const_term = round(const_term.real() * denom) / denom
-                f = f + const_term
-                X.append([g, offset, f])
-            else:
-                eps = 1 if symm else -1
-                X.append([g, norm_list[indices[i]], eps * X[indices[i]][2]])
-        return WeilRepModularForm(k, S, X, weilrep=self)
-
-    def eisenstein_newform_exact(self, k, b, prec):
-        if k <= 2 and not allow_small_weight and (k < 2 or self.discriminant().is_squarefree()):
-            raise ValueError('Weight must be at least 5/2')
-        symm = self.is_symmetric_weight(k)
-        if symm is None:
-            raise ValueError('Invalid weight in Eisenstein series')
-        #setup
-        S = self.gram_matrix()
-        e = S.nrows()
-        indices = self.rds(indices=True)
-        norm_list = self.norm_list()
-        X = []
-        if e % 2:
-            return NotImplemented
-        N_b = denominator(b)
-        D = S.determinant()
-        if e % 4:
-            D = -D
-        D0 = fundamental_discriminant(D)
-        q = lcm(D0, N_b)
-        dg = DirichletGroup(q)
-        chi = dg[1]
-        chi0 = kronecker_character(D0)
-        chi0 = next(phi for phi in dg if phi.primitive_character() == chi0)
-        J = chi.jacobi_sum(chi0)
-        lval = -(chi0 * chi.bar()).bernoulli(k) / k
-        for i, g in enumerate(self.ds()):
-            if indices[i] is None:
-                offset = norm_list[i]
-                N_bSg = Integer(N_b * (b * S * g))
-                gcd_b_gb = GCD(N_b, N_bSg)
-                N_g = prod([p ** d for p, d in factor(N_b) if gcd_b_gb % p == 0])
-                N_g_prime = N_b // N_g
+    def eisenstein_newform(self, k, b, prec, allow_small_weight=False):
+        return self.isotropic_eisenstein_series(k, b, prec, newform=True, allow_small_weight=allow_small_weight)
 
     def eisenstein_oldform(self, k, b, prec, funct=_sentinel, **kwargs):
         r"""
@@ -1483,7 +1259,7 @@ class WeilRep:
                     else:
                         Lvalue_list = [L_values(L, [2*n + gSg for n in n_lists[i_p][0]], S, p, k) for i_p, p in enumerate(prime_list)]
                     try:#some things depend only on the exponents not the component-vector "g"
-                        D_list, main_term_list = precomputed_lists[_norm]
+                        D_list, main_term_list = precomputed_lists[norm]
                     except Exception:
                         if k_is_list:
                             main_term_list = [[0] for _ in range(len_k)]
@@ -1688,6 +1464,284 @@ class WeilRep:
                 if _flag is None:
                     self.__eisenstein[k] = prec, e
                 return e
+
+    def isotropic_eisenstein_series(self, k, b, prec, allow_small_weight=False, newform=False):
+        r"""
+        Compute the Eisenstein series E_{k, b} attached to an isotropic coset b.
+        This is the Eisenstein series whose constant term is (e_b + e_{-b}) / 2 in symmetric weights, or (e_b - e_{-b}) / 2 in antisymmetric weights.
+
+        ALGORITHM: still uses Schwagenscheidt's formula but now it's used correctly
+
+        INPUT:
+        - ``k`` -- weight
+        - ``b`` -- isotropic coset in self.ds()
+        - ``prec`` -- precision
+        - ``allow_small_weight`` -- boolean (default False). If True then we allow k <= 2 where the result is not necessarily a modular form
+        - ``newform`` -- boolean (default False). If True then we compute eisenstein_newform instead.
+
+        OUTPUT: WeilRepModularForm
+
+        EXAMPLES::
+
+            sage: from weilrep import WeilRep
+            sage: w = WeilRep(matrix([[18]]))
+            sage: w.isotropic_eisenstein_series(5/2, vector([1/3]), 5)
+            [(0), O(q^5)]
+            [(1/18), 18*q^(35/36) + 30*q^(71/36) + 99*q^(107/36) + 96*q^(143/36) + 201*q^(179/36) + O(q^(215/36))]
+            [(1/9), -27/2*q^(8/9) - 39*q^(17/9) - 69*q^(26/9) - 126*q^(35/9) - 165*q^(44/9) + O(q^(53/9))]
+            [(1/6), -q^(3/4) + 6*q^(7/4) - 9*q^(11/4) - 12*q^(15/4) + 42*q^(19/4) + O(q^(23/4))]
+            [(2/9), 6*q^(5/9) + 27*q^(14/9) + 66*q^(23/9) + 219/2*q^(32/9) + 135*q^(41/9) + O(q^(50/9))]
+            [(5/18), -3*q^(11/36) - 18*q^(47/36) - 69*q^(83/36) - 66*q^(119/36) - 168*q^(155/36) + O(q^(191/36))]
+            [(1/3), 1/2 - 3*q + 9/2*q^2 + 7*q^3 - 27*q^4 + O(q^5)]
+            [(7/18), 6*q^(23/36) + 39*q^(59/36) + 48*q^(95/36) + 129*q^(131/36) + 120*q^(167/36) + O(q^(203/36))]
+            [(4/9), -3/2*q^(2/9) - 21*q^(11/9) - 54*q^(20/9) - 78*q^(29/9) - 132*q^(38/9) + O(q^(47/9))]
+            [(1/2), O(q^(23/4))]
+            [(5/9), 3/2*q^(2/9) + 21*q^(11/9) + 54*q^(20/9) + 78*q^(29/9) + 132*q^(38/9) + O(q^(47/9))]
+            [(11/18), -6*q^(23/36) - 39*q^(59/36) - 48*q^(95/36) - 129*q^(131/36) - 120*q^(167/36) + O(q^(203/36))]
+            [(2/3), -1/2 + 3*q - 9/2*q^2 - 7*q^3 + 27*q^4 + O(q^5)]
+            [(13/18), 3*q^(11/36) + 18*q^(47/36) + 69*q^(83/36) + 66*q^(119/36) + 168*q^(155/36) + O(q^(191/36))]
+            [(7/9), -6*q^(5/9) - 27*q^(14/9) - 66*q^(23/9) - 219/2*q^(32/9) - 135*q^(41/9) + O(q^(50/9))]
+            [(5/6), q^(3/4) - 6*q^(7/4) + 9*q^(11/4) + 12*q^(15/4) - 42*q^(19/4) + O(q^(23/4))]
+            [(8/9), 27/2*q^(8/9) + 39*q^(17/9) + 69*q^(26/9) + 126*q^(35/9) + 165*q^(44/9) + O(q^(53/9))]
+            [(17/18), -18*q^(35/36) - 30*q^(71/36) - 99*q^(107/36) - 96*q^(143/36) - 201*q^(179/36) + O(q^(215/36))]
+        """
+        #check input
+        k = QQ(k)
+        if k <= 2 and not allow_small_weight:
+            raise ValueError('Weight must be at least 5/2')
+        symm = self.is_symmetric_weight(k)
+        if symm is None:
+            raise ValueError('Invalid weight in Eisenstein series')
+        eps = 1 if symm else -1
+        # shortcut if denominator of b is small
+        if not b and not newform:
+            return self.eisenstein_series(k, prec, allow_small_weight=allow_small_weight)
+        N = Integer(denominator(b))
+        if eps == 1 and k > 2 and N in (1, 2, 3, 4, 6) and not newform:
+            return sum(moebius(N // d) * self.eisenstein_oldform(k, (N // d) * b, prec) for d in divisors(N)) / (1 + (N > 2))
+        S = self.gram_matrix()
+        dim = S.nrows()
+        b = vector(QQ, map(frac, b))
+        if frac(b * S * b / 2):
+            raise ValueError('b must be isotropic')
+        #setup
+        prec = ceil(prec)
+        ds = self.ds()
+        indices = self.rds(indices=True)
+        norm_list = self.norm_list()
+        R, q = PowerSeriesRing(QQ, 'q').objgen()
+        if not dim or (eps == -1 and denominator(2 * b) == 1 and not newform):
+            return WeilRepModularForm(k, S, [[g, norm_list[i], O(q ** (prec - floor(norm_list[i])))] for i, g in enumerate(ds)], weilrep=self)
+        dets = S.determinant()
+        N = Integer(denominator(b))
+        Q = QuadraticForm(S)
+        t, = PolynomialRing(QQ, 't').gens()
+        G = DirichletGroup(N)
+        M = lcm(8 * N, G.zeta_order())
+        K = CyclotomicField(M)
+        z = K.gen()
+        chars = [(chi, (2 * euler_phi(N) if newform else 1) * euler_phi(chi.order()) / K.degree()) for chi in G.galois_orbits(reps_only=True) if chi(-1) == eps and (chi.is_primitive() or not newform)]
+        if newform and not chars:
+            raise ValueError('Not a newform')
+        chars = [(chi, weight, [K(x) for x in chi.values()], {c.modulus().prime_factors()[0]: (c, [K(x) for x in c.values()]) for c in chi.decomposition()}) for chi, weight in chars]
+        p_stars = {p: 8 if p == 2 else (-1) ** ((p - 1) // 2) * p for p in N.prime_factors()}
+        taus = {p: K(kronecker_character(p_star).gauss_sum()) / (1 + (p == 2)) for p, p_star in p_stars.items()} #sqrt(p*) in K
+
+        def p_frac(x, p): #p-adic fractional part of a rational number x
+            x = QQ(x)
+            d = x.denominator()
+            m = p ** d.valuation(p)
+            return QQ(x.numerator() * (d // m).inverse_mod(m) % m) / m
+
+        shifts, normal_forms = {}, {} 
+        @cached_function
+        def local_gauss_sum(p, a, delta):
+            #compute gauss sum \sum_{x in L / p^a L} exp(two_pi_i * d * Q(x + delta) / p^a)
+            if (p, delta) not in normal_forms: #the isospectral normal form does not depend on a
+                v = vector(QQ, delta)
+                L = vector(ZZ, 2 * S * v)
+                normal_forms[p, delta] = v * S * v / 2, (twoadic_isospectral_normal_form(Q, L) if p == 2 else isospectral_normal_form(Q, L, p))
+            X, (quads, lin, const) = normal_forms[p, delta]
+            C, t = QQ(1), 0
+            if p == 2:
+                if ZZ(lin).valuation(2) <= a:
+                    return None
+                X += const / 2
+                C *= 2 ** (a * (dim - quads.dim()))
+                i = 0
+                while i < quads.dim():
+                    if i + 1 < quads.dim() and quads[i, i + 1]:
+                        s = min(ZZ(quads[i, i + 1]).valuation(2), a)
+                        C *= 4 ** s * 2 ** (a - s) * (-1) ** ((a - s) * ((quads[i, i] >> s) * (quads[i + 1, i + 1] >> s) % 2))
+                        i += 2
+                        continue
+                    A = ZZ(quads[i, i])
+                    s = A.valuation(2)
+                    if a - s == 1:
+                        return None
+                    if a <= s:
+                        C *= 2 ** a
+                    else:
+                        C *= 2 ** s * 2 ** ((a - s + 1) // 2) * kronecker_symbol(8, A >> s) ** (a - s + 1)
+                        X += 2 ** a * QQ(A >> s) / 8
+                        t += (a - s + 1) % 2
+                    i += 1
+            else:
+                if QQ(lin).valuation(p) < a:
+                    return None
+                X += const
+                C *= p ** (a * (dim - len(quads)))
+                for A in map(ZZ, quads):
+                    s = min(A.valuation(p), a)
+                    C *= p ** s * p ** ((a - s) // 2)
+                    if (a - s) % 2:
+                        C *= kronecker_symbol(A // p ** s, p)
+                        t += 1
+            return C * (2 if p == 2 else p_stars[p]) ** (t // 2), t % 2, X
+
+        @cached_function
+        def euler_factor(p, g_p, a, y): # helper function for euler factors at bad primes
+            p_v, p_a, p_star = p ** N.valuation(p), p ** a, p_stars[p]
+            if (p, g_p) not in shifts:
+                b_p = [p_frac((N // p_v) * x, p) * inverse_mod(N // p_v, p_v) for x in b]
+                shifts[p, g_p] = [(w, tuple((x - w * x1) - (x - w * x1).floor() for x, x1 in zip(g_p, b_p))) for w in range(p_v) if w % p]
+            ell = min(p_a, abs(p_star) // GCD(p_star, p_v))
+            terms = []
+            for w, delta in shifts[p, g_p]:
+                x = local_gauss_sum(p, a, delta)
+                if x is not None:
+                    C, t, X = x
+                    Y = p_frac(X / p_a + y, p)
+                    if p_a == ell or not frac(p_v * ell * Y):
+                        r = Y.numerator() if Y else 1
+                        terms.append(((w * inverse_mod(r, p_v) % p_v, t, Y.denominator().valuation(p), ell), C * (p_a // ell) * kronecker_symbol(p_star, r) ** t))
+            return terms
+
+        @cached_function
+        def character_gauss_sum(p, chi, t, s, ell):
+            #the gauss sum G = tau^t \sum chi(d) (p^* / d)^t e(d / p^s) where d=0 to p^v * ell
+            p_v = chi.modulus()
+            vals = [K(x) for x in chi.values()]
+            return taus[p] ** t * sum(vals[d % p_v] * kronecker_symbol(p_stars[p], d) ** t * z ** (M // p ** s * d % M) for d in srange(p_v * ell) if d % p)
+
+        @cached_function
+        def character_data(chi, D_N):
+            #returns the primitive character psi_N that induces chi * chi_{D_N}, its complex conjugate, its gauss sum, and sqrt(D_N) as an element of K
+            G = DirichletGroup(lcm(chi.modulus(), abs(D_N)), chi.base_ring())
+            psi_N = (G(chi) * G(kronecker_character(D_N))).primitive_character()
+            return psi_N, [K(x) for x in psi_N.bar().values()], K(psi_N.gauss_sum()), K(kronecker_character(D_N).gauss_sum()) / z ** (M // 4 * (D_N < 0))
+
+        @cached_function
+        def bernoulli_sums(f, D, m):
+            #returns the numbers r_c(m) = (f|D|)^(m - 1) \sum_{a = c mod f} chi_D(a) B_m(a / F) such that the Bernoulli polynomial of a character psi mod f is B(m; psi) = \sum_c psi(c) r_c(m).
+            F = f * abs(D)
+            B = [ZZ(m).binomial(j) * bernoulli(j) * QQ(F) ** (j - 1) for j in srange(m + 1)]
+            d = lcm([x.denominator() for x in B])
+            B = [ZZ(x * d) for x in B]
+            r = [0] * f
+            chi_D = [D.kronecker(a) for a in range(abs(D))]
+            for a in range(1, F + 1):
+                s = chi_D[a % abs(D)]
+                if s:
+                    y = 0
+                    for x in B:
+                        y = y * a + x
+                    r[a % f] += s * y
+            return [QQ(x) / d for x in r]
+
+        @cached_function
+        def L_value(chi, D0, m):
+            # modified L-value L(psi, m) where psi is the primitive character of chi * chi_D0
+            odd_primes = [p if p % 4 == 1 else -p for p in prime_divisors(D0) if p > 2]
+            D_N = prod((p for p in odd_primes if N % p == 0), Integer(1))
+            if N % 2 == 0:
+                D_N *= D0 // prod(odd_primes, Integer(1))
+            D1 = D0 // D_N
+            G = DirichletGroup(lcm(chi.modulus(), abs(D_N)), chi.base_ring())
+            psi_N, psi_N_bar, tau, sqrt_D_N = character_data(chi, D_N)
+            f_N = psi_N.modulus()
+            delta = 0 if (psi_N(-1) == 1) == (D1 > 0) else 1
+            B = sum(x * r for x, r in zip(psi_N_bar, bernoulli_sums(f_N, D1, m)) if r)
+            L_val = (-1) ** (1 + (m - delta) // 2) * K(psi_N(abs(D1))) * tau * kronecker_symbol(D1, f_N) / (2 * z ** (M // 4 * delta)) * (QQ(2) / (f_N * abs(D1))) ** m * B / factorial(m)
+            return L_val, D1, sqrt_D_N, psi_N
+
+        @cached_function
+        def inverse(x, p=None, m=None): #cached inverse of L_value(chi, D0, m)
+            return ~(L_value(*x, m)[0] if p is None else 1 - K(x) * p**(-m))
+
+        if dim % 2:
+            prefactors = [QQ(2) ** (k - QQ(1) / 2) * z ** ZZ(M * (-QQ(self.signature()) / 8 - k / 4 + QQ(D1_neg) / 4)) / QQ(gamma(k) / gamma(QQ(1) / 2)) for D1_neg in range(2)]
+        else:
+            prefactors = [(-2) ** ZZ(k) * z ** ZZ(M * (-QQ(self.signature()) / 8 + k / 4 - QQ(D1_neg) / 4)) / factorial(ZZ(k) - 1) for D1_neg in range(2)]
+        X = []
+        for i, g in enumerate(ds):
+            if indices[i] is None:
+                offset = norm_list[i]
+                prec_g = prec - floor(offset)
+                ord_g = denominator(g)
+                if newform:
+                    coeffs = [2 * QQ(sum(chi(nu) for nu in range(N) if GCD(nu, N) == 1 and g == vector(map(frac, nu * b)) for chi in G if chi.is_primitive() and chi(-1) == eps)) if not offset else 0]
+                else:
+                    coeffs = [(QQ(g == b) + eps * QQ(g == vector(map(frac, -b)))) / 2 if not offset else 0]
+                ns = [j + offset for j in range(1, prec_g)]
+                Ps = [tuple(sorted(set(prime_divisors(2 * dets * N)) | set(prime_divisors((2 * ord_g ** 2 * n).numerator())))) for n in ns]
+                unramified = {} #the Euler factors at p not dividing N are the same as the Eisenstein series E_{k, 0} for b=0
+                for p in set(p for P in Ps for p in P if N % p):
+                    ns_p = [n for n, P in zip(ns, Ps) if p in P]
+                    for n, f in zip(ns_p, L_values(vector(ZZ, 2 * S * g), [ZZ(2 * n + g * S * g) for n in ns_p], S, p, k, t=t)):
+                        unramified[p, n] = R(f.numerator()), R(f.denominator())
+                for n, P in zip(ns, Ps):
+                    if dim % 2:
+                        D0, m = fundamental_discriminant(ZZ((-1) ** ((dim + 1) // 2) * 2 * ord_g ** 2 * n * dets)), k - QQ(1) / 2
+                    else:
+                        D0, m = fundamental_discriminant((-1) ** (dim // 2) * dets), k
+                    euler_factors = []
+                    for p in P:
+                        if N % p:
+                            f = L_values(vector(ZZ, 2 * S * g), [ZZ(2 * n + g * S * g)], S, p, k, t=t)[0]
+                            euler_factors.append((p,) + unramified[p, n])
+                        else:
+                            d1, W = ZZ(ord_g).prime_to_m_part(p), 1 + 2 * max(0, QQ(2 * N * ord_g * n).valuation(p))
+                            g_p = tuple(map(frac, d1 * d1.inverse_mod(ord_g // d1) * g))
+                            A = {} #the coefficients C of G(chi_p, t, s, ell) chi_p(u) in the term of index a
+                            for a in range(W + 1):
+                                for key, C in euler_factor(p, g_p, a, p_frac(n / p ** a, p)):
+                                    A.setdefault(key, [0] * (W + 1))[a] += C
+                            euler_factors.append((p, A, max((a for Cs in A.values() for a, C in enumerate(Cs) if C), default=0)))
+                    c = K(0)
+                    hs = {}
+                    for chi, weight, chi_vals, chi_p in chars:
+                        x = K(weight)
+                        for p, f, W in euler_factors:
+                            if N % p:
+                                y = chi_vals[p % N] * QQ(p) ** (1 + QQ(dim) / 2 - k)
+                                x *= f(y) / W(y)
+                            else: #the local factor is \sum_a h[a] y^a with h[0] / phi(p^v)^2 and h[a] / (phi(p^v) p^v) where h[a] = \sum_u bar chi_p(u) F_p(a; u)
+                                c1, vals = chi_p[p]
+                                y = prod(vals1[p % chi1.modulus()] for p1, (chi1, vals1) in chi_p.items() if p1 != p) * QQ(p) ** (-k - QQ(dim) / 2)
+                                ppow = p ** N.valuation(p)
+                                ys = [~QQ(euler_phi(ppow)) ** 2] + [y ** a / (euler_phi(ppow) * ppow) for a in range(1, W + 1)]
+                                x *= sum(character_gauss_sum(p, c1, t, s, ell) * vals[u] * sum(C * ys[a] for a, C in enumerate(Cs) if C) for (u, t, s, ell), Cs in f.items())
+                            if not x:
+                                break
+                        if x:
+                            L_val, D1, sqrt_D_N, psi_N = L_value(chi, D0, m)
+                            if dim % 2:
+                                psi2_N = L_value(chi * chi, Integer(1), 2 * k - 1)[3]
+                                c += x * L_val * inverse((chi * chi, Integer(1)), m=2 * k - 1) * prod((1 - K(psi_N(p)) * kronecker_symbol(D1, p) * QQ(p) ** (-m)) * inverse(psi2_N(p), p, 2 * k - 1) for p in P)
+                            else:
+                                c += x * inverse((chi, D0), m=m) * prod(inverse(psi_N(p) * kronecker_symbol(D1, p), p, m) for p in P)
+                    if c:
+                        c *= prefactors[D1 < 0] * sqrt_D_N
+                        if dim % 2:
+                            c *= n ** (k - QQ(3) / 2) * QQ(2 * ord_g ** 2 * n * abs(dets) / abs(D0)).sqrt(extend=False) / ord_g * abs(D1) / abs(dets)
+                        else:
+                            c *= n ** (k - 1) / (QQ(abs(dets) / abs(D0)).sqrt(extend=False) * abs(D1) * abs(D0 // D1))
+                    coeffs.append(c.trace())
+                X.append([g, offset, R(coeffs) + O(q ** prec_g) if prec_g > 0 else O(q ** prec_g)])
+            else:
+                X.append([g, norm_list[i], eps * X[indices[i]][2]])
+        return WeilRepModularForm(k, S, X, weilrep=self)
 
     def _eisenstein_series_coefficient(self, k, g, n):
         r"""
@@ -3736,6 +3790,25 @@ class WeilRep:
             return X
         return e, X
 
+    def eisenstein_space_basis(self, k, prec):
+        r"""
+        Compute a basis of Eisenstein series.
+
+        INPUT:
+        - ``k`` -- the weight
+        - ``prec`` -- precision
+        """
+        S = self.gram_matrix()
+        rds = self.rds()
+        d = self.__order_two_in_rds_list
+        symm = self.is_symmetric_weight(k)
+        X = []
+        for i, b in enumerate(rds):
+            if symm or not d[i]:
+                if b * S * b / 2 in ZZ:
+                    X.append(self.isotropic_eisenstein_series(k, b, prec))
+        return WeilRepModularFormsBasis(k, X, self)
+
     def invariant_cusp_forms_basis(self, k, prec=0, G=None, chi=None, echelonize=True, verbose=False):
         r"""
         Compute a basis of cusp forms with specified symmetries.
@@ -4034,7 +4107,6 @@ class WeilRep:
 
         ALGORITHM: If k is a symmetric weight, k >= 5/2, then we compute a basis from linear combinations of self's eisenstein_series() and pss(). If k is an antisymmetric weight, k >= 7/2, then we compute a basis from self's pssd(). Otherwise, we compute M_k as the intersection
         M_k(\rho^*) = E_4^(-1) * M_{k+4}(\rho^*) intersect E_6^(-1) * M_{k+6}(\rho^*). (This is slow!!)
-        Note: Eisenstein series at nonzero cusps are not implemented yet so when the Eisenstein space has dim > 1 we instead compute the image in S_{k+12} of Delta * M_k. (This is even slower!!)
         The basis is always converted to echelon form (in particular the Fourier coefficients are integers).
 
         INPUT:
@@ -4106,40 +4178,30 @@ class WeilRep:
             funct = self.__applied_funct
         except AttributeError:
             funct = None
-        b_list = [i for i in range(len(_ds)) if not (_indices[i] or _norm_list[i]) and (self.__ds_denominators_list[i] < 5 or self.__ds_denominators_list[i] == 6)]
         if weight > 3 or (symm and weight > 2):
-            dim1 = self.modular_forms_dimension(weight)
+            dim = self.modular_forms_dimension(weight)
             dim2 = self.cusp_forms_dimension(weight)
             if verbose:
-                print('I need to find %d modular forms of weight %s to precision %d.' % (dim1, weight, prec))
-            if (symm and dim1 <= dim2 + len(b_list)):
-                L = WeilRepModularFormsBasis(weight, [self.eisenstein_oldform(weight, _ds[i], prec) for i in b_list], self)
-                if verbose:
-                    print('I found %d Eisenstein series.' % len(b_list))
-                    if dim2 > 0:
-                        print('I am now going to look for %d cusp forms of weight %s.' % (dim2, weight))
-                if eisenstein:
-                    L.extend(self.cusp_forms_basis(weight, prec, verbose=verbose, E=L[0]))
-                    return L
-                else:
-                    if funct is None:
-                        X = WeilRepModularFormsBasis(weight, list(self.cusp_forms_basis(weight, prec, verbose=verbose, E=L[0])), self)
-                    else:
-                        X = WeilRepModularFormsBasis(weight, list(self.cusp_forms_basis(weight, prec, verbose=verbose)), self)
-                    X.extend(L)
-                    try:
-                        X.echelonize()
-                    except ValueError:
-                        print(X)
-                        assert False
-                    self.__modular_forms_basis[weight] = prec, X
-                    return X
-            elif dim1 == dim2:
-                X = self.cusp_forms_basis(weight, prec, verbose=verbose)
-                self.__modular_forms_basis[weight] = prec, X
-                return X
+                print('I need to find %d modular forms of weight %s to precision %d.' % (dim, weight, prec))
+            L = self.eisenstein_space_basis(weight, prec)
+            if verbose:
+                print('I found %d Eisenstein series.' % len(L))
+                if dim2:
+                    print('I am now going to look for %d cusp forms of weight %s.' % (dim2, weight))
+            if eisenstein:
+                L.extend(self.cusp_forms_basis(weight, prec, verbose=verbose, E=L[0]))
+                return L
             else:
-                pass
+                if funct is None:
+                    X = WeilRepModularFormsBasis(weight, list(self.cusp_forms_basis(weight, prec, verbose=verbose, E=L[0])), self)
+                else:
+                    X = WeilRepModularFormsBasis(weight, list(self.cusp_forms_basis(weight, prec, verbose=verbose)), self)
+                X.extend(L)
+                X.echelonize()
+                self.__modular_forms_basis[weight] = prec, X
+                if dim == dim2:
+                    self.__cusp_forms_basis[weight] = prec, X
+                return X
         p = self.discriminant()
         if symm and p.is_prime() and p != 2:
             if weight == 0:
@@ -4163,32 +4225,27 @@ class WeilRep:
             return X
         dim1 = self.modular_forms_dimension(weight+4)
         dim2 = self.cusp_forms_dimension(weight+4)
-        if symm and (dim1 <= dim2 + len(b_list)):
-            if verbose:
-                print('I am going to compute the spaces of modular forms of weights %s and %s.' % (weight+4, weight+6))
-            prec = max([2, prec, ceil(sturm_bound + sage_one_half)])
-            e4 = smf(-4, ~eisenstein_series_qexp(4, prec))
-            X1 = self.modular_forms_basis(weight+4, prec, verbose=verbose)
-            try:
-                B = matrix([x.coefficient_vector(starting_from=0, ending_with=prec) for x in X1])
-                A = matrix([(x * e4).serre_derivative().serre_derivative().coefficient_vector(starting_from=0, ending_with=prec) for x in X1])
-                V1 = span(B)
-                V2 = span(A)
-                V = (V1.intersection(V2)).basis_matrix()
-                X = [self.recover_modular_form_from_coefficient_vector(weight + 4, v * B, prec) for v in A.solve_left(V).rows()]
-                Y = [X1 * v for v in A.kernel().basis_matrix().rows()]
-                X = WeilRepModularFormsBasis(weight, [x * e4 for x in X + Y], self)
-                X.echelonize()
-                self.__modular_forms_basis[weight] = prec, X
-                return X
-            except AttributeError:
-                X = WeilRepModularFormsBasis(weight, [], self)
-                self.__modular_forms_basis[weight] = prec, X
-                return X
-        else:
-            if verbose:
-                print('I do not know how to find enough Eisenstein series. I am going to compute the image of M_%s under multiplication by Delta.' % weight)
-            return self.nearly_holomorphic_modular_forms_basis(weight, 0, prec, inclusive=True, reverse=False, force_N_positive=True, verbose=verbose)
+        if verbose:
+            print('I am going to compute the spaces of modular forms of weights %s and %s.' % (weight+4, weight+6))
+        prec = max([2, prec, ceil(sturm_bound + sage_one_half)])
+        e4 = smf(-4, ~eisenstein_series_qexp(4, prec))
+        X1 = self.modular_forms_basis(weight+4, prec, verbose=verbose)
+        try:
+            B = matrix([x.coefficient_vector(starting_from=0, ending_with=prec) for x in X1])
+            A = matrix([(x * e4).serre_derivative().serre_derivative().coefficient_vector(starting_from=0, ending_with=prec) for x in X1])
+            V1 = span(B)
+            V2 = span(A)
+            V = (V1.intersection(V2)).basis_matrix()
+            X = [self.recover_modular_form_from_coefficient_vector(weight + 4, v * B, prec) for v in A.solve_left(V).rows()]
+            Y = [X1 * v for v in A.kernel().basis_matrix().rows()]
+            X = WeilRepModularFormsBasis(weight, [x * e4 for x in X + Y], self)
+            X.echelonize()
+            self.__modular_forms_basis[weight] = prec, X
+            return X
+        except AttributeError:
+            X = WeilRepModularFormsBasis(weight, [], self)
+            self.__modular_forms_basis[weight] = prec, X
+            return X
     basis = modular_forms_basis
 
     def nearly_holomorphic_modular_forms_basis(self, k, pole_order, prec=0, inclusive=True, reverse=True, force_N_positive=False, symmetry_data=None, verbose=False, eta_twist=0, reduce_prec=True):
@@ -4457,7 +4514,7 @@ class WeilRep:
         Z_inv = Z.inverse()
 
         def a(g):
-            g = Z_inv * block_diagonal_matrix([I, g.matrix()]) * Z
+            g = Z_inv * block_diagonal_matrix([I, matrix(ZZ, g)]) * Z
             return lambda x: vector(map(frac, g * x))
         if gens:
             gens = [Z * x.matrix() * Z_inv if isinstance(x, WeilRepMorphism) else Z * x * Z_inv for x in gens]
@@ -4465,10 +4522,10 @@ class WeilRep:
             G = self.discriminant_form().orthogonal_group(gens=gens, check=False)
             name = 'Subgroup of automorphism group'
         else:
-            G = self.discriminant_form().orthogonal_group()
+            G = fast_orthogonal_group(self.discriminant_form())
             name = None
-        X = G.conjugacy_classes()
-        G = WeilRepAutomorphismGroup(self, [WeilRepAutomorphism(self, a(g)) for x in X for g in x], G, name=name)
+        X = orthogonal_group_matrices(G, G.conjugacy_classes())
+        G = WeilRepAutomorphismGroup(self, [WeilRepAutomorphism(self, a(g)) for g in X], G, name=name)
         if gens is None:
             _automorphism_group_dict[self] = G
         return G

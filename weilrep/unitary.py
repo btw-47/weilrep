@@ -417,7 +417,7 @@ class HermitianWeilRepModularForm(WeilRepModularFormPositiveDefinite):
             if (K.discriminant() == -3 and (k / d) % 6 == 0) or (K.discriminant() == -4 and (k / d) % 4 == 2):
                 h /= K.gens()[0]
             h = _root(h, d, k, umf)
-            return UnitaryModularForm(self.complex_gram_matrix(), h, k / d)
+            return UnitaryModularForm(self.complex_gram_matrix(), h, k / d, umf=umf)
         #CM values of e4 / eta**8 and e6 / eta**12
         d = K.discriminant()
         if d == -3:
@@ -462,15 +462,16 @@ class HermitianWeilRepModularForm(WeilRepModularFormPositiveDefinite):
         while j < rank:
             j += 1
             L = [x + [i] for x in L for i in range(prec) if sum(x) + i < prec]
+        L.sort(key = sum)
         pb = {}
         if not hol:
             r1 = PowerSeriesRing(K, r.gens())
-            exp_z = [y.exp() for b in r1.gens() for y in [b, rho * b]]
+            exp_z = [y.exp() for b in r1.gens() for y in [rho * b, b]]
         for i, y in enumerate(L):
             g = rt(0)
             if hol:
                 for a, c in Fdict.items():
-                    g += c * prod((a[2*i] + rho * a[2*i+1])**y[i - 1] for i in range(1, len(a) // 2)) * x**(scale * a[1]) * t**ZZ(scale * a[0])
+                    g += c * prod((a[2*i + 1] + rho * a[2*i])**y[i - 1] for i in range(1, len(a) // 2)) * x**(scale * a[1]) * t**ZZ(scale * a[0])
             else:
                 for m, c in Fdict.items():
                     a, b = m.exponents()[0]
@@ -480,16 +481,16 @@ class HermitianWeilRepModularForm(WeilRepModularFormPositiveDefinite):
                         c = rc.fraction_field()(c)
                         for i, u in enumerate(y):
                             for j in range(u):
-                                c = p[2*i] * c.derivative(p[2*i]) + rho * p[2*i+1] * c.derivative(p[2*i + 1])
+                                c = rho * p[2*i] * c.derivative(p[2*i]) + p[2*i+1] * c.derivative(p[2*i + 1])
                         j = 5
-                        exp_z = [y.exp(j) for b in r1.gens() for y in [b, rho * b]]
+                        exp_z = [y.exp(j) for b in r1.gens() for y in [rho * b, b]]
                         c_n = c.numerator()
                         c_ns = c_n.subs({a: exp_z[i] for i, a in enumerate(c_n.parent().gens())})
                         c_d = c.denominator()
                         c_ds = c_d.subs({a: exp_z[i] for i, a in enumerate(c_d.parent().gens())})
                         while not c_ds:
                             j += 5
-                            exp_z = [y.exp(j) for b in r1.gens() for y in [b, rho * b]]
+                            exp_z = [y.exp(j) for b in r1.gens() for y in [rho * b, b]]
                             c_ns = c_n.subs({a: exp_z[i] for i, a in enumerate(c_n.parent().gens())})
                             c_ds = c_d.subs({a: exp_z[i] for i, a in enumerate(c_d.parent().gens())})
                             if j > 1000:
@@ -623,8 +624,8 @@ class HermitianWeilRepModularForm(WeilRepModularFormPositiveDefinite):
             S = w.gram_matrix()
             v = S * vector(u)
             y = [v[i+i+1] + rho * v[i+i] for i in range(len(v) // 2)]
-            return prod(z[i]*y for i, y in enumerate(y)).exp(prec=prec1)
-        theta = w.dual().theta_series(prec, P=r0(1), funct=a, symm=False)
+            return sum(z[i]*y for i, y in enumerate(y)).exp(prec=prec1)
+        theta = w.dual().theta_series(prec, P=r0(1), funct=a, symm=False, _flag=False)
         f = (self & theta).qexp()
         # reorganize f...
         rq1, q = PowerSeriesRing(K, 'q').objgen()
@@ -679,7 +680,7 @@ class HermitianWeilRepModularForm(WeilRepModularFormPositiveDefinite):
                     k1 = k + sum(a)
                     if k1 < maxprec:
                         X = relations([g] + Z[k1]).basis()
-                        if len(X) > 1:
+                        if len(X) != 1:
                             h = h.add_bigoh(k1 - k)
                             maxprec = k1
                         v = X[0]
@@ -714,7 +715,7 @@ class HermitianWeilRepModularForm(WeilRepModularFormPositiveDefinite):
                 k1 = k + sum(a)
                 if k1 < maxprec:
                     X = relations([g] + Z[k1]).basis()
-                    if len(X) > 1:
+                    if len(X) != 1:
                         h = h.add_bigoh(k1)
                         maxprec = k1
                     v = X[0]
@@ -751,7 +752,7 @@ class HermitianWeilRepModularForm(WeilRepModularFormPositiveDefinite):
                 if k1 < maxprec:
                     try:
                         X = relations([g] + Z[k1]).basis()
-                        if len(X) > 1:
+                        if len(X) != 1:
                             h = h.add_bigoh(k1)
                             maxprec = k1
                         v = X[0]
@@ -1008,7 +1009,7 @@ class UnitaryModularForms(OrthogonalModularFormsPositiveDefinite):
                         N = m / n
                         if N in ZZ and N > 1:
                             v2 = v_list[j]
-                            ieq[j + 1] = mult * any(all(t in O_K for t in x * v1 + u * v2) for x in norm_list[N] for u in units)
+                            ieq[j + 1] = len([x for x in norm_list[N] if any(all(t in O_K for t in x * v1 + u * v2) for u in units)])
                 positive.append(ieq)# * denominator(ieq)
         p = Polyhedron(ieqs=positive, eqns=[vector([0] + list(v)) for v in vs] + ys)
         return M, p, X
@@ -1409,6 +1410,10 @@ class UnitaryModularForm:
 
 
 def _root(h, n, k, umf):
+    n = ZZ(n)
+    def root1(f, n): #nth root of f by binomial theorem
+        u = f - 1
+        return sum(binomial(1 / n, j) * u**j for j in range(f.prec())).add_bigoh(f.prec())
     r = h.parent()
     r1 = r.base_ring()
     z = r.gens()
@@ -1437,7 +1442,9 @@ def _root(h, n, k, umf):
             h1 = sum(r1(x / b_pow) * prod(z[i]**y for i, y in enumerate(vector(c) - a)) for c, x in d.items()).add_bigoh(h.prec() - sum(a))
         except TypeError:
             raise ValueError('Not an nth power') from None
-    return prefactor * r1(b) * h1**(1/n)
+    return prefactor * r1(b) * root1(h1, n)
+
+    
 
 
 def _hard_root(p, discr, n, k):

@@ -468,9 +468,9 @@ class HermitianEigenform(HermitianModularForm):
         n2 = t._get_coefficient(self, matrix([[Integer((a + b)/2), r1exp], [r2exp, Integer((a - b)/2)]]))
         return n2 / n
 
-    def euler_factor(self, p):
+    def degree_six_euler_factor(self, p):
         r"""
-        Compute the Euler factor at the prime p in self's spinor zeta function.
+        Compute the Euler factor at the prime p in self's degree six L-function.
         """
         K = self.base_field()
         L = K.ideal(p).factor()
@@ -496,6 +496,37 @@ class HermitianEigenform(HermitianModularForm):
         e2 = p**(4 - 3*k) * self.eigenvalue(p * p)
         f = (1 - p**(4 - 2*k) * X**2) * (1 - e1 * X + (p * e2 + p**(1 - (k + k)) * (p**3 + p**2 - p + 1)) * X**2 - p**(4 - (k + k)) * e1 * X**3 + p**(8 - 4*k) * X**4)
         return f(p**(2 * k - 4) * X)
+
+    def standard_euler_factor(self, p):
+        r"""
+        Compute the Euler factor at the prime p in self's standard L-function.
+        """
+        K = self.base_field()
+        L = K.ideal(p).factor()
+        X, = PolynomialRing(self.hecke_field(), 'X').gens()
+        k = self.weight()
+        if len(L) == 2:  # split case
+            (pi_1, _), (pi_2, _) = L
+            try:
+                pi_1, = pi_1.gens_reduced()
+                pi_2, = pi_2.gens_reduced()
+            except ValueError:
+                raise ValueError('%s splits into non-principal ideals in %s' % (p, K)) from None
+            e1 = self.eigenvalue(pi_1)
+            e2 = self.eigenvalue(pi_2)
+            e = p * self.eigenvalue(p)
+            q = p**(k - 1)
+            return (1 - e1*X + e*X**2 - q*e2*X**3 + q*q*X**4) * (1 - e2*X + e*X**2 - q*e1*X**3 + q*q*X**4)
+        _, n = L[0]
+        if n > 1:
+            raise NotImplementedError
+        # Satake parameters 
+        s1 = p**(2 - k) * self.eigenvalue(p)  # = c + 1/c + d + 1/d
+        s2 = p**(1 - k) * self.eigenvalue(p * p) + QQ(p**3 + p**2 - p + 1) / p**3  # = 2 + (c + 1/c)(d + 1/d)
+        e1 = s2 - 2
+        e2 = s1 * s1 - 2 * s2 + 2
+        q = p**(k - 1)
+        return 1 - e1 * q * X + e2 * q * q * X**2 - e1 * q**3 * X**3 + q**4 * X**4
 
 
 class HermitianHeckeOperator:
