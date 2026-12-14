@@ -25,7 +25,7 @@ from copy import copy, deepcopy
 from re import sub
 
 from sage.arith.functions import lcm
-from sage.functions.other import ceil, factorial, floor, frac, sqrt
+from sage.functions.other import binomial, ceil, factorial, floor, frac, sqrt
 from sage.geometry.cone import Cone
 from sage.geometry.polyhedron.constructor import Polyhedron
 from sage.matrix.constructor import Matrix
@@ -1009,7 +1009,7 @@ class UnitaryModularForms(OrthogonalModularFormsPositiveDefinite):
                         N = m / n
                         if N in ZZ and N > 1:
                             v2 = v_list[j]
-                            ieq[j + 1] = len([x for x in norm_list[N] if any(all(t in O_K for t in x * v1 + u * v2) for u in units)])
+                            ieq[j + 1] = len([x for x in norm_list[N] if any(all(t in O_K for t in x * v1 + u * v2) for u in units)]) // 2
                 positive.append(ieq)# * denominator(ieq)
         p = Polyhedron(ieqs=positive, eqns=[vector([0] + list(v)) for v in vs] + ys)
         return M, p, X

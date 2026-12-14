@@ -310,17 +310,13 @@ class OrthogonalModularFormsPositiveDefinite(OrthogonalModularForms):
         r = vector(QQ, [k + k] + [(1 + bool(2 % denominator(g))) * e_coeffs[tuple(list(g) + [-exp_list[i]])] for i, g in enumerate(v_list)] + [0])
         if verbose:
             print('I will now find integral points in a polyhedron.')
-        p = Polyhedron(ieqs=positive, eqns=[r] + [vector([0] + list(v)) for v in vs], **kwargs)
         try:
-            vertices = list(map(vector, p.vertices()))
-            d = lcm([denominator(x) for x in vertices])
-            pcone = NormalizCone(polytope = [vector(ZZ, x * d) for x in vertices])
-            integral_pts = pcone.Deg1Elements()
-            integral_pts = [x for x in integral_pts if not any(y % d for y in x[:-1])]
+            NormalizCone
+            kwargs.setdefault('backend', 'normaliz')
         except NameError:
-            integral_pts = p.integral_points()
+            pass
         try:
-            u = M.solve_left(integral_pts)
+            u = M.solve_left(matrix(QQ, len(integral_pts), M.ncols(), integral_pts))
             Y = [v * X for v in u.rows()]
         except ValueError:
             Y = []
@@ -1220,7 +1216,7 @@ class WeilRepModularFormPositiveDefinite(WeilRepModularForm):
             items = set(coeffs_list[0].keys())
             for d in coeffs_list[1:]:
                 items = items.union(set(d.keys()))
-            zero = vector([0 for _ in L])
+            zero = vector(K, [0 for _ in L])
             coeffs = defaultdict(lambda: zero, {d: vector(K, [x[d] for x in coeffs_list]) for d in items})
             list_bool = True
             C = [0 for _ in L]
@@ -1381,7 +1377,7 @@ class WeilRepModularFormPositiveDefinite(WeilRepModularForm):
         if wt % 2 and bool_2 and N2 >= 3:
             s = sum(zeta**i - zeta**(-i) for i in range(1, (N2 + 1)//2))
             if list_bool:
-                for j0 in range(len(L)):
+                for j0 in range(len(F)):
                     F[j0] /= s
             else:
                 f /= s
@@ -1389,6 +1385,7 @@ class WeilRepModularFormPositiveDefinite(WeilRepModularForm):
         if w.is_positive_definite():
             u = u._add_II()
         if N2 != 1:
+            from .lorentz import II
             def p(v):
                 v1 = vector([0] + list(v) + [0])
                 x = vector([1] + [0]*(1 + len(v)))
@@ -1889,14 +1886,14 @@ def lorentzian_cosets(S, p):
     bigS[n+1, 0] = 1
     X = []
     for x in isotropic_subspaces(bigS, p, 1):
-        x = x[0]
+        x = vector([ZZ(x) % p for x in x[0]])
         g, y, b = x[0], x[1:-1], x[-1]
         if b:
             X.append(lift(y * b.inverse_mod(p) % p))
         elif not y:
             X.append(diagonal_matrix(QQ, [p] + [1]*n + [1 / p]))
         elif not any((S * y) % p):
-            X.append(_n(S_inv, -S * y * g.inverse_mod(p) / p))
+            X.append(transvection(S_inv, -S * y * g.inverse_mod(p) / p))
         else:
             z = next(z for z in map(vector, product(srange(p), repeat=n)) if (z * S * y + g * (z * S * z // 2)) % p)
             gamma = J * transvection(S_inv, S * z) * J
@@ -1936,7 +1933,7 @@ def hecke_cosets(S, p, r):
         I = identity_matrix(QQ, n+2)
         cosets = [parabolic(p, I, B1 * vector(ZZ, y) / p) for y in product(range(p), repeat=n+2)]
         cosets.append(parabolic(1 / p, I, vector(ZZ, n+2)))
-        cosets += [parabolic(ZZ(1), I, vector(QQ, [0] + list(S * y / p) + [0])) for x in radical_vectors]
+        cosets += [parabolic(ZZ(1), I, vector(QQ, [0] + list(S * x / p) + [0])) for x in radical_vectors]
         for M in lorentzian_cosets(S, p):
             firstcol = next(x for x in (M * B1).columns() if any(z not in ZZ for z in B1.inverse() * x))
             cosets += [parabolic(ZZ(1), M.inverse(), j * firstcol) for j in srange(p)]

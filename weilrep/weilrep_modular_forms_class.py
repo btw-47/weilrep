@@ -1955,7 +1955,8 @@ class WeilRepModularForm:
             if not A:
                 f = self
                 n = self.gram_matrix().nrows()
-            raise e
+            else:
+                raise e
         i = 0
         while i < n:
             f = f.theta_contraction(**kwargs)

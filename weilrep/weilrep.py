@@ -4180,6 +4180,8 @@ class WeilRep:
             funct = None
         if weight > 3 or (symm and weight > 2):
             dim = self.modular_forms_dimension(weight)
+            if not dim:
+                return WeilRepModularFormsBasis(weight, [], self)
             dim2 = self.cusp_forms_dimension(weight)
             if verbose:
                 print('I need to find %d modular forms of weight %s to precision %d.' % (dim, weight, prec))

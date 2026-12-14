@@ -29,7 +29,7 @@ from .weilrep_modular_forms_class import WeilRepModularForm
 from re import sub
 
 from sage.arith.functions import lcm
-from sage.arith.misc import bernoulli, GCD, is_prime, is_square, kronecker_symbol, prime_divisors, sigma, XGCD
+from sage.arith.misc import bernoulli, divisors, GCD, is_prime, is_square, kronecker_symbol, prime_divisors, sigma, XGCD
 from sage.arith.srange import srange
 from sage.combinat.combinat import bernoulli_polynomial
 from sage.functions.gamma import gamma
@@ -1131,13 +1131,13 @@ class WeilRepModularFormLorentzian(WeilRepModularForm):
             n = n0
             I = identity_matrix(ZZ, n)
             target = [-I.column(0)] + [-I.column(i) for i in range(n - 1, 0, -1)]
-            while n < 3 or pari(S).qfsolve() == -1:
+            while n < 3 or pari(S).qfsolve().type() == 't_INT':  # qfsolve returns -1 or a prime p when S is anisotropic
                 if n == 1:
                     M = Integer(-S[0, 0] / 2).squarefree_part()
                 else:
-                    M = next((M for M in srange(1, 50) if pari(block_diagonal_matrix([S, matrix([[2 * M]])])).qfsolve() == -1), 1)
+                    M = next((M for M in srange(1, 50) if pari(block_diagonal_matrix([S, matrix([[2 * M]])])).qfsolve().type() != 't_INT'), 1)
                 p = max(X.precision(), 1) + 1
-                psi = WeilRep(matrix([[2]])).nearly_holomorphic_modular_forms_basis(-1/2, 1/4, M * p + M + 1)[0]
+                psi = WeilRep(matrix([[2]])).nearly_holomorphic_modular_forms_basis(-Integer(1)/2, Integer(1)/4, M * p + M + 1)[0]
                 if M > 1:
                     psi = psi.hecke_V(M)
                 X = X * (psi * M / (12 * sum(divisors(M))) )
