@@ -3731,12 +3731,11 @@ class WeilRep:
             try:
                 B = matrix([x.coefficient_vector(starting_from=0) for x in X1])
                 A = matrix([(x * e4).serre_derivative().serre_derivative().coefficient_vector(starting_from=0) for x in X1])
-                V1 = span(B)
-                V2 = span(A)
-                V = (V1.intersection(V2)).basis_matrix()
-                X = [w.recover_modular_form_from_coefficient_vector(k + 4, v * B, prec) for v in A.solve_left(V).rows()]
-                Y = [X1 * v for v in A.kernel().basis_matrix().rows()]
-                X = WeilRepModularFormsBasis(k, [x * e4 for x in X + Y], w)
+                # {y : y A in rowspace(B)} = y-parts of the left kernel of [B; -A] (B has full row rank)
+                K = block_matrix([[B.change_ring(QQ)], [-A.change_ring(QQ)]]).left_kernel().basis_matrix()
+                Ys = K.matrix_from_columns(range(B.nrows(), B.nrows() + A.nrows()))
+                XY = X1.linear_combinations(Ys).list() if Ys.nrows() else []
+                X = WeilRepModularFormsBasis(k, [x * e4 for x in XY], w)
                 if echelonize:
                     pivots = X.echelonize(save_pivots=save_pivots)
                     self.__cusp_forms_basis[k] = prec, X
