@@ -1169,6 +1169,7 @@ class WeilRepModularFormPositiveDefinite(WeilRepModularForm):
             -q - 3*q^2 + 9*q*s - 9*q^3 + 27*q^2*s - 27*q*s^2 - 13*q^4 + 81*q^3*s - 81*q^2*s^2 + 9*q*s^3 - 24*q^5 + 117*q^4*s - 243*q^3*s^2 + 27*q^2*s^3 + 117*q*s^4 - 27*q^6 + 216*q^5*s - 351*q^4*s^2 + 81*q^3*s^3 + 351*q^2*s^4 - 216*q*s^5 - 50*q^7 + 243*q^6*s - 648*q^5*s^2 + 117*q^4*s^3 + 1053*q^3*s^4 - 648*q^2*s^5 - 27*q*s^6 - 51*q^8 + 450*q^7*s - 729*q^6*s^2 + 216*q^5*s^3 + 1521*q^4*s^4 - 1944*q^3*s^5 - 81*q^2*s^6 + 450*q*s^7 - 81*q^9 + 459*q^8*s - 1350*q^7*s^2 + 243*q^6*s^3 + 2808*q^5*s^4 - 2808*q^4*s^5 - 243*q^3*s^6 + 1350*q^2*s^7 - 459*q*s^8 + O(q, s)^10
         """
         L = _L
+        frac = lambda x: x - x.floor()
         prec0 = self.precision() + 1
         val = min(0, self.valuation(exact=True))
         min_prec = isqrt(4 * prec0 + 4)
@@ -1177,7 +1178,7 @@ class WeilRepModularFormPositiveDefinite(WeilRepModularForm):
         S = w._pos_def_gram_matrix()
         S_inv = S.inverse()
         try:
-            N2 = w._N2()
+            N2 = Integer(w._N2())
             if N2 == 1:
                 K = QQ
                 zeta = 1
@@ -1207,7 +1208,7 @@ class WeilRepModularFormPositiveDefinite(WeilRepModularForm):
         if L is None:
             coeffs = self.coefficients()
             list_bool = False
-            zero = 0
+            zero = K(0)
             C = 0
             if wt == 1 and not _omit_weight_one_constant_term:
                 C = self._weight_one_theta_lift_constant_term()
@@ -1237,24 +1238,26 @@ class WeilRepModularFormPositiveDefinite(WeilRepModularForm):
         rb_x.inject_variables(verbose=False)
         t, = PowerSeriesRing(rb_x, 't').gens()
         try:
-            N = w._N()
+            N = Integer(w._N())
         except AttributeError:
-            N = 1
+            N = Integer(1)
         if wt <= 0:
             return NotImplemented
+        bound = prec0 + prec0 + 1 if val else 2 * ((prec - 1)**2 // 4) / N
         if nrows > 1:
-            _, _, vs_matrix = pari(S_inv).qfminim(prec0 + prec0 + 1, flag=2)
-            vs_list = vs_matrix.sage().columns()
+            _, _, vs_matrix = pari(S_inv).qfminim(bound, flag=2)
+            vs_list = [[int(y) for y in v] for v in vs_matrix]
         elif nrows == 1:
-            vs_list = [vector([n]) for n in range(1, isqrt(2 * prec0*S[0, 0]) + 1)]
+            vs_list = [[n] for n in range(1, isqrt(floor(bound * S[0, 0])) + 1)]
         else:
             vs_list = []
-        if list_bool:
-            F = [O(t ** prec) for _ in L]
-        else:
-            f = O(t ** prec)
+        f = defaultdict(dict)
+        f_extra = zero
+        r_exp = (lambda v: tuple(map(int, v))) if nrows > 1 else (lambda v: int(v[0]) if nrows else 0)
+        zero_r = r_exp([0] * nrows)
         bool_1 = w._is_positive_definite_plus_II()
         bool_2 = w._is_positive_definite_plus_2II()
+        sym = not (bool_1 or bool_2)
         bool_val = 1 - bool(val)
         if bool_1:
             def update(g_n, sum_coeff):
@@ -1272,10 +1275,6 @@ class WeilRepModularFormPositiveDefinite(WeilRepModularForm):
             def update(g_n, sum_coeff):
                 sum_coeff += coeffs[g_n] * d_wt
                 return sum_coeff
-        try:
-            N = w._N()
-        except AttributeError:
-            N = 1
         if wt % 2 == 0:
             if bool_2:
                 y, = PolynomialRing(QQ, 'y').gens()
@@ -1284,92 +1283,96 @@ class WeilRepModularFormPositiveDefinite(WeilRepModularForm):
                     zeta_i = zeta ** i
                     c = coeffs[tuple([i / N2] + [0]*(nrows + 4))]
                     if c:
-                        if list_bool:
-                            for j0 in range(len(L)):
-                                F[j0] -= c[j0] * sum([bp(j / N2) * (zeta_i ** j) for j in srange(1, N2 + 1)])
-                        else:
-                            f -= c * sum([bp(j / N2) * (zeta_i ** j) for j in srange(1, N2 + 1)])
-                if list_bool:
-                    s = (N2 ** (wt - 1)) / (wt + wt)
-                    for j0 in range(len(L)):
-                        F[j0] *= s
-                else:
-                    f *= (N2 ** (wt - 1)) / (wt + wt)
+                        f[0, 0][zero_r] = f[0, 0].get(zero_r, zero) - c * sum([bp(j / N2) * (zeta_i ** j) for j in srange(1, N2 + 1)]) * (N2 ** (wt - 1)) / (wt + wt)
             else:
                 f_0 = coeffs[tuple([0]*(nrows + 1 + 2*Integer(bool_1)))]
                 s = bernoulli(wt) / (wt + wt)
                 if f_0:
-                    if list_bool:
-                        for j0 in range(len(L)):
-                            F[j0] -= f_0[j0] * s
-                    else:
-                        f -= f_0 * s
-        for v in vs_list:
-            g = S_inv * v
-            v_norm = v * g / 2
-            if nrows > 1:
-                v_monomial = rb.monomial(*v)
-            elif nrows == 1:
-                v_monomial = z**v[0]
-            else:
-                v_monomial = 1
-            v_monomial = rb_frac(v_monomial)
+                    f[0, 0][zero_r] = f[0, 0].get(zero_r, zero) - f_0 * s
+        Dn = int(S_inv.denominator())
+        g_list = (matrix(ZZ, vs_list) * (Dn * S_inv).change_ring(ZZ)).rows() if vs_list else []
+        groups = defaultdict(list)
+        for v, g in zip(vs_list, g_list):
+            g = list(map(int, g))
+            v_gcd = math.gcd(*v)
+            groups[sum(x * y for x, y in zip(v, g)), v_gcd, tuple(y % (v_gcd * Dn) for y in g)].append(v)
+        frac_table = {}
+        for (v_norm_2Dn, v_gcd, g), vectors in groups.items():  # v_norm_2Dn = 2 * Dn * Q(v)
+            v_norm = QQ(v_norm_2Dn) / (2 * Dn)
+            v_exp, v_exp_neg = [r_exp(v) for v in vectors], [r_exp([-x for x in v]) for v in vectors]
+            g_frac = {}
+            for d in divisors(v_gcd):
+                m = int(d) * Dn
+                if m not in frac_table:
+                    frac_table[m] = [QQ(r) / m for r in range(m)]
+                g_frac[d] = (tuple(frac_table[m][x % m] for x in g), tuple(frac_table[m][-x % m] for x in g), d ** (wt - 1))
             a = bool_val
-            while a < prec * N:
-                c = bool_val
-                while c < (prec - a) * N:
+            while a < (prec + 1) // 2 if sym else a < prec:  # terms with a + c >= prec are truncated anyway
+                c = max(bool_val, -(-int(N) * v_norm_2Dn // (2 * Dn * a))) if a and not val else bool_val  # ceil(N * Q(v) / a)
+                c = max(c, a) if sym else c
+                while c < prec - a:
                     a_plus_c = a + c
                     n = Integer(a * c) / N - v_norm
                     if n >= val * GCD(a, c)**2:
                         sum_coeff_1 = zero
                         sum_coeff_2 = zero
-                        for d in divisors(GCD([a, c] + list(v))):
-                            d_wt = d ** (wt - 1)
-                            g_n = tuple([frac(y) for y in g / d] + [n / (d * d)])
-                            sum_coeff_1 = update(g_n, sum_coeff_1)
-                            g_n_2 = tuple([frac(-y) for y in g/d] + [n / (d*d)])
-                            sum_coeff_2 = update(g_n_2, sum_coeff_2)
-                        if list_bool:
-                            for j0 in range(len(L)):
-                                F[j0] += t**(a_plus_c) * x**(c - a) * (sum_coeff_1[j0] * v_monomial + sum_coeff_2[j0] * ~v_monomial)
-                        else:
-                            f += t**(a_plus_c) * x**(c - a) * (sum_coeff_1 * v_monomial + sum_coeff_2 * ~v_monomial)
+                        for d, (g_n, g_n_2, d_wt) in g_frac.items():
+                            if a % d or c % d:  # we need d | gcd(a, c, v)
+                                continue
+                            n_d = (n / (d * d),)
+                            sum_coeff_1 = update(g_n + n_d, sum_coeff_1)
+                            sum_coeff_2 = update(g_n_2 + n_d, sum_coeff_2)
+                        if sum_coeff_1:
+                            f[a_plus_c, c - a].update(dict.fromkeys(v_exp, sum_coeff_1))
+                        if sum_coeff_2:
+                            f[a_plus_c, c - a].update(dict.fromkeys(v_exp_neg, sum_coeff_2))
                     elif not (a or c):
-                        u = rb_frac(wp_const_term(v_monomial))
                         if bool_1:
-                            C = coeffs[tuple([0] + [frac(y) for y in g] + [0, n])]
+                            C_v = coeffs[(0,) + g_frac[1][0] + (0, n)]
                         elif bool_2:
-                            C = sum(coeffs[tuple([i/N2, 0] + [frac(y) for y in g] + [0, n])] * zeta**(i) for i in srange(N2))
+                            C_v = sum(coeffs[(i/N2, 0) + g_frac[1][0] + (0, n)] * zeta**(i) for i in srange(N2))
                         else:
-                            C = coeffs[tuple([frac(y) for y in g] + [n])]
-                        f += C * rb_frac(wp_const_term(v_monomial))
+                            C_v = coeffs[g_frac[1][0] + (n,)]
+                        f_extra += C_v * sum(rb_frac(wp_const_term(rb_frac(rb.monomial(*v) if nrows > 1 else z**v[0]))) for v in vectors)
                     c += 1
                 a += 1
         # now take b = zero vector
-        for a in range(N * prec):
-            for c in range(N * (prec - a)):
+        for a in range(prec):
+            for c in range(a if sym else 0, prec - a):
                 n = Integer(a * c) / N
                 a_plus_c = a + c
                 if a_plus_c:
                     sum_coeff = zero
                     g = GCD(a, c)
                     try:
-                        L = divisors(g)
+                        divs = divisors(g)
                     except ValueError:
                         if a:
-                            L = divisors(a)
+                            divs = divisors(a)
                         else:
-                            L = divisors(c)
-                    for d in L:
+                            divs = divisors(c)
+                    for d in divs:
                         d_wt = d ** (wt - 1)
                         g_n = tuple([0]*nrows + [n / (d * d)])
                         sum_coeff = update(g_n, sum_coeff)
-                    if sum_coeff:
-                        if list_bool:
-                            for j0 in range(len(F)):
-                                F[j0] += sum_coeff[j0] * t ** (a_plus_c) * x ** (c - a)
-                        else:
-                            f += sum_coeff * t**(a_plus_c) * x ** (c - a)
+                    f[a_plus_c, c - a][zero_r] = sum_coeff
+        if sym:
+            for (a_plus_c, e) in list(f):
+                f[a_plus_c, -e] = f[a_plus_c, e]
+
+        def series(j0):  # create power series
+            u = [{} for _ in range(prec)]
+            r_poly = rb if nrows else lambda D: D.get(0, 0)
+            polys = {}  # by id(D), as the same dict D can occur twice
+            for (a_plus_c, e), D in f.items():
+                if id(D) not in polys:
+                    polys[id(D)] = rb_frac(r_poly({v_exp: y[j0] for v_exp, y in D.items() if y[j0]} if list_bool else D))
+                u[a_plus_c][e] = polys[id(D)]
+            return t.parent()([rb_x(u_j) for u_j in u], prec) + (f_extra[j0] if list_bool else f_extra)
+        if list_bool:
+            F = [series(j0) for j0 in range(len(L))]
+        else:
+            f = series(None)
         try:
             h = self.weilrep().lift_qexp_representation
         except (AttributeError, IndexError):
@@ -1377,7 +1380,7 @@ class WeilRepModularFormPositiveDefinite(WeilRepModularForm):
         if wt % 2 and bool_2 and N2 >= 3:
             s = sum(zeta**i - zeta**(-i) for i in range(1, (N2 + 1)//2))
             if list_bool:
-                for j0 in range(len(F)):
+                for j0 in range(len(L)):
                     F[j0] /= s
             else:
                 f /= s
@@ -1499,6 +1502,7 @@ class WeilRepModularFormPositiveDefinite(WeilRepModularForm):
             sage: X[0].borcherds_lift()
             (r_0 - r_1 - r_0*r_1^-1 + r_0^-1*r_1 + r_1^-1 - r_0^-1)*q*s + (-6*r_0 + 6*r_1 + 6*r_0*r_1^-1 - 6*r_0^-1*r_1 - 6*r_1^-1 + 6*r_0^-1)*q^2*s + (-6*r_0 + 6*r_1 + 6*r_0*r_1^-1 - 6*r_0^-1*r_1 - 6*r_1^-1 + 6*r_0^-1)*q*s^2 + (9*r_0 - 9*r_1 - 9*r_0*r_1^-1 + 9*r_0^-1*r_1 + 9*r_1^-1 - 9*r_0^-1)*q^3*s + (3*r_0^2 - 3*r_1^2 + 12*r_0 - 12*r_1 - 3*r_0^2*r_1^-2 - 12*r_0*r_1^-1 + 12*r_0^-1*r_1 + 3*r_0^-2*r_1^2 + 12*r_1^-1 - 12*r_0^-1 + 3*r_1^-2 - 3*r_0^-2)*q^2*s^2 + (9*r_0 - 9*r_1 - 9*r_0*r_1^-1 + 9*r_0^-1*r_1 + 9*r_1^-1 - 9*r_0^-1)*q*s^3 + (-r_0^2 + r_1^2 + 12*r_0 - 12*r_1 + r_0^2*r_1^-2 - 12*r_0*r_1^-1 + 12*r_0^-1*r_1 - r_0^-2*r_1^2 + 12*r_1^-1 - 12*r_0^-1 - r_1^-2 + r_0^-2)*q^4*s + (-9*r_0^2 + 9*r_1^2 + 18*r_0 - 18*r_1 + 9*r_0^2*r_1^-2 - 18*r_0*r_1^-1 + 18*r_0^-1*r_1 - 9*r_0^-2*r_1^2 + 18*r_1^-1 - 18*r_0^-1 - 9*r_1^-2 + 9*r_0^-2)*q^3*s^2 + (-9*r_0^2 + 9*r_1^2 + 18*r_0 - 18*r_1 + 9*r_0^2*r_1^-2 - 18*r_0*r_1^-1 + 18*r_0^-1*r_1 - 9*r_0^-2*r_1^2 + 18*r_1^-1 - 18*r_0^-1 - 9*r_1^-2 + 9*r_0^-2)*q^2*s^3 + (-r_0^2 + r_1^2 + 12*r_0 - 12*r_1 + r_0^2*r_1^-2 - 12*r_0*r_1^-1 + 12*r_0^-1*r_1 - r_0^-2*r_1^2 + 12*r_1^-1 - 12*r_0^-1 - r_1^-2 + r_0^-2)*q*s^4 + O(q, s)^6
         """
+        frac = lambda x: x - x.floor()
         prec0 = self.precision()
         val = self.valuation()
         prec0val = prec0 - val
@@ -1568,10 +1572,14 @@ class WeilRepModularFormPositiveDefinite(WeilRepModularForm):
         corrector = 1
         Nval = N * val
         excluded_vectors_2 = set()
+        log_terms = defaultdict(lambda: defaultdict(dict))
 
         def update_aux(a, c, n, _g, mu, log_f, i=0):
             if True:
                 exponent = coeffs[_g]
+                if exponent and (a or c) and c >= 0 and a_plus_c > 0 and not verbose:
+                    log_terms[mu][d * a_plus_c, d * (c - a)].update(dict.fromkeys(vecs, exponent))
+                    return log_f
                 if exponent or not (a or c) or c < 0:
                     if nrows > 1:
                         m = rb.monomial(*d*v)
@@ -1641,8 +1649,33 @@ class WeilRepModularFormPositiveDefinite(WeilRepModularForm):
         else:
             def update(a, c, n, _g, log_f):
                 return update_aux(a, c, n, tuple(_g + [n]), 1, log_f)
-        for v in vs_list:
-            g = S_inv * v
+        g_list = (S_inv * matrix(QQ, vs_list).transpose()).columns()
+        groups = defaultdict(list)
+        for v, g in zip(vs_list, g_list):
+            v_norm = g * v / 2
+            g_frac = [frac(-y) for y in g]
+            g_frac_2 = [frac(y) for y in g]
+            if any(v):
+                j = next(j for j, v_j in enumerate(v) if v_j)
+                if v[j] > 0:
+                    v = -v
+            groups[tuple(g_frac), tuple(g_frac_2), v_norm].append(v)
+        big_v = ()
+        for (g_frac, g_frac_2, v_norm), vectors in (groups.items() if not verbose else []):
+            g_frac, g_frac_2 = list(g_frac), list(g_frac_2)
+            a_plus_c = Nval - 1
+            while a_plus_c <= prec / d:
+                a_plus_c += 1
+                for c in (Nval + i for i in range(int(a_plus_c - Nval) + 1)):
+                    a = a_plus_c - c
+                    n = a * c / N - v_norm
+                    if val <= n < prec0 and c >= 0 and a_plus_c > 0:
+                        vecs = [tuple(d * y for y in v) for v in vectors]
+                        log_f = update(a, c, n, g_frac, log_f)
+                        if any(vectors[0]):
+                            vecs = [tuple(-d * y for y in v) for v in vectors]
+                            log_f = update(a, c, n, g_frac_2, log_f)
+        for v, g in zip(vs_list, g_list):
             v_norm = g * v / 2
             g_frac = [frac(-y) for y in g]
             g_frac_2 = [frac(y) for y in g]
@@ -1653,7 +1686,9 @@ class WeilRepModularFormPositiveDefinite(WeilRepModularForm):
                     v = -v
             while a_plus_c <= prec / d:
                 a_plus_c += 1
-                for c in srange(Nval, a_plus_c + 1):
+                for c in (Nval + i for i in range(int(a_plus_c - Nval) + 1)):
+                    if c >= 0 and a_plus_c > 0 and not verbose:
+                        break
                     a = a_plus_c - c
                     a_times_c = a * c
                     n = a_times_c / N - v_norm
@@ -1668,6 +1703,13 @@ class WeilRepModularFormPositiveDefinite(WeilRepModularForm):
                                     log_f = update(a, c, n, g_frac_2, log_f)
                                 v = -v
                                 big_v = tmp
+        u = [defaultdict(int) for _ in range(prec)]
+        for mu, G in log_terms.items():
+            for (j, e), D in G.items():
+                for k in range(1, (prec - 1) // j + 1):
+                    D_k = {tuple(k * y for y in v): y for v, y in D.items()} if k > 1 else D
+                    u[k * j][k * e] -= K(mu)**k / k * (rb({v[0]: y for v, y in D_k.items()}) if nrows == 1 else rb(D_k) if nrows else sum(D_k.values()))
+        log_f += r([rb_x(dict(u_j)) for u_j in u], prec)
         if nrows > 1:
             weyl_monomial = rb.monomial(*weyl_v[1:-1])
             weyl_monomial_inverse = rb.monomial(*(-weyl_v[1:-1]))

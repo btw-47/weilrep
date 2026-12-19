@@ -19,6 +19,7 @@ AUTHORS:
 # ****************************************************************************
 
 from copy import copy
+from itertools import combinations
 
 import cypari2
 
@@ -556,6 +557,15 @@ class OrthogonalModularForm:
 
     def inverse(self):
         f = self.true_fourier_expansion()
+        X = _omf_flatten(f)
+        if X and X[0][0].number_of_terms() == 1:
+            a, v, r = X
+            (e, y), = a[0].dict().items()
+            g, m = a[0].parent()({tuple(-i for i in e): ~y}), 1
+            while m < r:
+                m = min(m + m, r)
+                g += _omf_mul_trunc(g, 1 - _omf_mul_trunc(a, g, m), m)
+            return OrthogonalModularForm(-self.__weight, self.__weilrep, _omf_unflatten(g, -v, r, f.parent()), self.__scale, -self.__weylvec, qexp_representation=self.__qexp_representation)
         try:
             g = ~f
         except ValueError:
@@ -617,6 +627,13 @@ class OrthogonalModularForm:
         nrows = self.nvars()
         w = self.weilrep()
         f = self.true_fourier_expansion()
+        R = f.base_ring()
+        if nrows > 2 and f and isinstance(R.base_ring(), LaurentPolynomialRing_generic):  # replace exponents directly
+            rb = R.base_ring()
+            multi = rb.ngens() > 1
+            g = f.valuation_zero_part()
+            g = g.parent()([R({d * e: rb({tuple(d * i for i in k) if multi else d * k: z for k, z in y.dict().items()}) for e, y in c.dict().items()}) for c in g.list()], prec=g.prec()).V(d)
+            return OrthogonalModularForm(self.weight(), w, f.parent()(g).shift(d * f.valuation()), scale=self.scale() * d, weylvec=self.weyl_vector(), qexp_representation=self.qexp_representation())
         if nrows > 1:
             rb_x = f.base_ring()
             rb_x.inject_variables(verbose=False)
@@ -901,10 +918,15 @@ class OrthogonalModularForm:
                 X2 = other
             f1 = X1.true_fourier_expansion()
             f2 = X2.true_fourier_expansion()
-            f = f1 * f2
-            if (f1.valuation() < 0 or f2.valuation() < 0) and f.valuation() >= 0:
-                r = PowerSeriesRing(f.base_ring(), 't')
-                f = r(f)
+            Y1, Y2 = _omf_flatten(f1), _omf_flatten(f2)
+            if Y1 and Y2 and Y1[0][0].parent() is Y2[0][0].parent():
+                r = min(Y1[2], Y2[2])
+                f = _omf_unflatten(_omf_mul_trunc(Y1[0], Y2[0], r), Y1[1] + Y2[1], r, f1.parent())
+            else:
+                f = f1 * f2
+                if (f1.valuation() < 0 or f2.valuation() < 0) and f.valuation() >= 0:
+                    r = PowerSeriesRing(f.base_ring(), 't')
+                    f = r(f)
 
             def p(*args, **kwargs):
                 return self.pullback(*args, **kwargs) * other.pullback(*args, **kwargs)
@@ -953,8 +975,19 @@ class OrthogonalModularForm:
 
         def p(*args, **kwargs):
             return self.pullback(*args, **kwargs) ** other
-        return OrthogonalModularForm(other * self.weight(), self.__weilrep,
-                                     self.true_fourier_expansion() ** other,
+        f = (self if other >= 0 else self.inverse()).true_fourier_expansion()
+        X = _omf_flatten(f) if abs(other) > 1 else None
+        if X:
+            a, v, r = X
+            g = a
+            for i in bin(abs(other))[3:]:
+                g = _omf_mul_trunc(g, g, r)
+                if i == '1':
+                    g = _omf_mul_trunc(g, a, r)
+            f = _omf_unflatten(g, abs(other) * v, r, f.parent())
+        else:
+            f = f ** abs(other)
+        return OrthogonalModularForm(other * self.weight(), self.__weilrep, f,
                                      scale=self.scale(),
                                      weylvec=other * self.weyl_vector(),
                                      pullback_function=p,
@@ -1064,7 +1097,67 @@ def jacobian(*X):
         L.append(x_deriv)
         if nvars > 2:
             L.extend(r_deriv)
-    return OrthogonalModularForm(k, Xref.weilrep(), matrix(L).determinant(), scale=new_scale, weylvec=v, qexp_representation=Xref.qexp_representation())
+    return OrthogonalModularForm(k, Xref.weilrep(), _omf_det(L), scale=new_scale, weylvec=v, qexp_representation=Xref.qexp_representation())
+
+
+def _omf_det(L):
+    r"""
+    Fast determinant of a matrix of orthogonal modular forms.
+    """
+    P = L[0][0].parent()
+    X = P.base_ring()
+    R = X.base_ring()
+    if not (isinstance(X, LaurentPolynomialRing_generic) and isinstance(R, LaurentPolynomialRing_generic)) or any(e.prec() is Infinity for row in L for e in row): #fallback
+        return matrix(L).determinant()
+    F = LaurentPolynomialRing(R.base_ring(), ['x'] + [str(r) for r in R.gens()])
+    zero = F.zero()
+
+    def flatten(f):
+        v = f.valuation()
+        coeffs = []
+        for c in f.list()[v:f.prec()]:
+            D = {}
+            for e, y in c.dict().items():
+                D.update({(e,) + (tuple(u) if R.ngens() > 1 else (u,)): w for u, w in y.dict().items()})
+            coeffs.append(F(D))
+        return v, coeffs
+
+    def unflatten(v, coeffs):
+        L = [X.zero()] * v
+        for c in coeffs:
+            D = {}
+            for u, w in c.dict().items():
+                D.setdefault(u[0], {})[tuple(u[1:]) if R.ngens() > 1 else u[1]] = w
+            L.append(X({e: R(y) for e, y in D.items()}))
+        return P(L, v + len(coeffs))
+
+    def mul(a, b):
+        (va, a), (vb, b) = a, b
+        return va + vb, [sum((a[i] * b[j - i] for i in range(j + 1) if a[i] and b[j - i]), zero) for j in range(min(len(a), len(b)))]
+
+    def add(a, b, sign=1):
+        (va, a), (vb, b) = a, b
+        v = min(va, vb)
+        p = min(va + len(a), vb + len(b))
+        a = [zero] * (va - v) + a
+        b = [zero] * (vb - v) + b
+        return v, [a[j] + sign * b[j] for j in range(p - v)]
+
+    #Laplace expansion
+    n = len(L)
+    M = [[flatten(e) for e in row] for row in L]
+    D = {(): None}
+    for k in range(1, n + 1):
+        row = M[n - k]
+        new_D = {}
+        for cols in combinations(range(n), k):
+            s = None
+            for i, j in enumerate(cols):
+                term = row[j] if k == 1 else mul(row[j], D[cols[:i] + cols[i + 1:]])
+                s = term if s is None else add(s, term, (-1) ** i)
+            new_D[cols] = s
+        D = new_D
+    return unflatten(*D[tuple(range(n))])
 
 
 def omf_matrix(*X):
@@ -1087,10 +1180,29 @@ def omf_matrix(*X):
         Xref = X[0]
     k = Xref.weight()
     prec = min(x.precision() for x in X)
-    Xcoeffs = [x.true_coefficients(prec=prec) for x in X]
-    Xitems = [set(xcoeffs.keys()) for xcoeffs in Xcoeffs]
-    Xitems = list(Xitems[0].union(*Xitems[1:]))
-    lenXitems = len(Xitems)
+    try:
+        new_scale = lcm([x.scale() for x in X])
+        Xcoeffs = []
+        for x in X:
+            d = x.scale()
+            c = new_scale // d
+            d_prec = d * prec
+            L = {}
+            for j_t, p in x.true_fourier_expansion().dict().items():
+                if j_t < d_prec:
+                    for j_x, h in p.dict().items():
+                        for j_r, y in h.dict().items():
+                            try:
+                                j_r = tuple([c * a for a in j_r])
+                            except TypeError:
+                                j_r = c * j_r
+                            L[c * j_t, c * j_x, j_r] = y
+            Xcoeffs.append(L)
+    except AttributeError:   # this could happen if the coefficients are rational functions in r instead of laurent polynomials
+        Xcoeffs = [x.true_coefficients(prec=prec) for x in X]
+    Xitems = {}
+    for xcoeffs in Xcoeffs:
+        Xitems.update(dict.fromkeys(xcoeffs))
     M = []
     check_wt = True
     for i, x in enumerate(X):
@@ -1098,13 +1210,8 @@ def omf_matrix(*X):
             print('Warning: these forms do not have the same weight!')
             # in this case the result is probably meaningless, but we'll do it anyway
             check_wt = False
-        L = [0] * lenXitems
-        for j, g in enumerate(Xitems):
-            try:
-                L[j] = Xcoeffs[i][g]
-            except KeyError:
-                pass
-        M.append(L)
+        L = Xcoeffs[i]
+        M.append([L.get(g, 0) for g in Xitems])
     return matrix(M)
 
 
@@ -1202,3 +1309,69 @@ def _omf_rankin_cohen(n, *x):
             h = _laplacian(h)
         L.append(A(c) * h)
     return sum(L)
+
+
+
+
+# auxiliary code for fast multiplication
+
+def _omf_flatten(f):
+    r"""
+    Return (a, v, r) with f = t^v * (a[0] + a[1] t + a[2] t^2 + ... + O(t^r)), where the a[j] are Laurent polynomials in t, x, r_0, ..., r_n (not involving t).
+
+    Returns None unless f is a nonzero series of finite precision in t over Laurent polynomials in x over Laurent polynomials in r_0, ..., r_n.
+    """
+    R = f.base_ring()
+    if not f or f.prec() == Infinity or not isinstance(R, LaurentPolynomialRing_generic) or R.ngens() > 1 or not isinstance(R.base_ring(), LaurentPolynomialRing_generic):
+        return None
+    rb = R.base_ring()
+    L = LaurentPolynomialRing(rb.base_ring(), ('t',) + R.variable_names() + rb.variable_names())
+    multi = rb.ngens() > 1
+    a = [L({(0, e) + (tuple(k) if multi else (k,)): z for e, y in c.dict().items() for k, z in y.dict().items()}) for c in f.valuation_zero_part().list()]
+    return a, f.valuation(), f.prec() - f.valuation()
+
+
+def _omf_unflatten(F, v, r, P):
+    r"""
+    Return t^v * (F + O(t^r)) as an element of the power series ring P (or its Laurent series ring if v < 0), where F is a Laurent polynomial in t, x, r_0, ..., r_n.
+    """
+    if (v < 0) != isinstance(P, LaurentSeriesRing):
+        P = P.laurent_series_ring() if v < 0 else P.power_series_ring()
+    R = P.base_ring()
+    rb = R.base_ring()
+    multi = rb.ngens() > 1
+    c = [{} for _ in range(r)]
+    for e, y in F.dict().items():
+        if e[0] < r:
+            c[e[0]].setdefault(e[1], {})[tuple(e)[2:] if multi else e[2]] = y
+    c = (P.power_series_ring() if v < 0 else P)([R({e: rb(y) for e, y in x.items()}) for x in c], prec=r)
+    return P(c).shift(v)
+
+
+def _omf_mul_trunc(a, b, n):
+    r"""
+    Compute a * b mod t^n.
+
+    We compute a*b recursively by writing a * b mod t^n as (a_0 + ... + a_{h - 1} t^{h - 1}) * (b_0 + ... + b_{h - 1} t^{h - 1}) plus t^h times products of length n - h, where h is about n/2.
+    """
+    L = (a[0] if isinstance(a, list) else a).parent()
+    t = L.gen(0)
+    if not isinstance(a, list) or not isinstance(b, list):
+        def split(F):
+            if isinstance(F, list):
+                return F
+            c = [{} for _ in range(n)]
+            for e, y in F.dict().items():
+                if e[0] < n:
+                    c[e[0]][(0,) + tuple(e)[1:]] = y
+            return [L(x) for x in c]
+        a, b = split(a), split(b)
+
+    def mul(a, b, n):
+        if n <= 0 or not (a and b):
+            return L.zero()
+        if n == 1:
+            return a[0] * b[0]
+        h = (n + 1) // 2
+        return sum(t**j * x for j, x in enumerate(a[:h])) * sum(t**j * x for j, x in enumerate(b[:h])) + t**h * (mul(a, b[h:], n - h) + mul(a[h:], b, n - h))
+    return mul(a, b, n)

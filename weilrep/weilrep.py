@@ -20,6 +20,7 @@ AUTHORS:
 
 import cmath
 import math
+import numpy as np
 from scipy.special import iv, jv
 
 import cypari2
@@ -467,6 +468,41 @@ class WeilRep:
                 X = X1**b, f
                 self.__valsm[A] = X
                 return X
+
+    def _evaluate_metaplectic_row(self, j, a, b, c, d):
+        r"""
+        Compute the j-th row of self._evaluate_metaplectic(a, b, c, d)[0] (with c > 0) as a numpy array.
+        """
+        try:
+            t, S, Z = self.__metaplectic_np
+        except AttributeError:
+            t = np.exp(complex(0.0, 2 * math.pi) * np.array([float(x) for x in self.norm_list()]))
+            S, Z = [np.array(self._evaluate_metaplectic(*A)[0], dtype=complex) for A in [(0, -1, 1, 0), (-1, 0, 0, -1)]]
+            self.__metaplectic_np = t, S, Z
+        v = np.zeros(len(t), dtype=complex)
+        v[j] = 1
+        word, c0, d0 = [], c, d
+        while c:
+            q = (2 * a + c) // (2 * c)
+            v = (v * t**q) @ S
+            word.extend([q, None])
+            a, b, c, d = c, d, q * c - a, q * d - b
+        if a == -1:
+            v, b = v @ Z, -b
+            word.append(1j)
+        v *= t**b
+        word.append(b)
+        tau, f = 1j, 1
+        for x in reversed(word):  #check the branch of sqrt(c*tau + d) by setting tau = i
+            if x is None:
+                f, tau = f * cmath.sqrt(tau), -1 / tau
+            elif x == 1j:
+                f *= 1j
+            else:
+                tau += x
+        if (f / cmath.sqrt(complex(d0, c0))).real < 0 and self.signature() % 2:
+            v = -v
+        return v
 
     def genus(self):
         return self.quadratic_form().global_genus_symbol()
@@ -2104,10 +2140,11 @@ class WeilRep:
         - ``component`` -- (default None). If given, this should be an index i; the output will be the i-th component of the poincare series.
         """
         chi = EtaCharacterPower(eta_twist)
+        k_f = float(k)
         s = self.is_symmetric_weight(k - eta_twist / 2)
         s1 = False
         eps = -1
-        exponent = k - 1
+        exponent = k_f - 1
         sgn = 1
         h = lambda x: x.real()
         if _flag == 'maass':
@@ -2118,8 +2155,6 @@ class WeilRep:
                 eps = 1
                 if not s:
                     h = lambda x: x.imag()
-            #else:
-            #    sgn = -1
         elif s:
             eps = 1
         if s is None or k < 2 or (k == 2 and not m):
@@ -2149,58 +2184,43 @@ class WeilRep:
         r, q = PowerSeriesRing(RR, 'q').objgen()
         X = [vector(RR, [0]*(prec - floor(u))) for u in nl]
         if _flag == 'maass':
-            s1 = e(two_pi_i * (2 - k) / 4)
+            s1 = e(two_pi_i * ((2 - k) + self.signature()) / 4)
         else:
             s1 = e(-two_pi_i * k / 4)
-        abs_m = abs(m)
+        abs_m = float(abs(m))
+        n = np.arange(prec + 1)
+        u0 = np.array([x - 1 + eta_twist / 24 if eta_twist else x for x in nl])
+        u = [-frac(-x - eta_twist / 24) if eta_twist else x for x in nl]
+        x = n + np.array(u, dtype=float)[:, None]
+        pos = x > 0
+        zero = x == 0
+        X = np.zeros(x.shape)
+        switch = np.array([rds[i] is None and bool(_flag or eps == 1 or 2 % denominator(g)) for i, g in enumerate(ds)])
         for c in range(1, nterms):
             two_pi_i_c = two_pi_i / c
             four_pi_c = four_pi / c
-            Y = [vector(RR, [0]*len(x)) for x in X]
+            Y = np.zeros((c, len(ds)), dtype=complex)
             for d in range(c):
                 g, a, b = XGCD(c, d)
                 if g == 1:
-                    M = self._evaluate_metaplectic(b, -a, c, d)[0]
+                    v = self._evaluate_metaplectic_row(j, b, -a, c, d)
                     if eta_twist:
-                        v = e(two_pi_i * chi(matrix([[b, -a], [c, d]])) / 24)
-                        M *= v
-                    zeta1, zeta2 = e(two_pi_i_c * m * b), e(two_pi_i_c * d)
-                    for i, g in enumerate(ds):
-                        if rds[i] is None:
-                            u = nl[i]# + 1
-                            if eta_twist:
-                                u -= (1 - eta_twist / 24)
-                            zeta = s1 * zeta1 * e(two_pi_i_c * u * d)
-                            for n in range(len(Y[i])):
-                                Y[i][n] += h(M[j, i].conjugate() * zeta)
-                                zeta *= zeta2
-            for i, y in enumerate(Y):
-                u = nl[i]
-                if eta_twist:
-                    u = -frac(-u - eta_twist / 24)
-                if rds[i] is None and (_flag or eps == 1 or 2 % denominator(ds[i])):
-                    for n in range(len(Y[i])):
-                        if n + u > 0:
-                            if m:
-                                X[i][n] += 2 * math.pi * math.sqrt((n + u) / abs_m)**exponent * Y[i][n] * J(four_pi_c * math.sqrt(abs_m * (n + u))) / c
-                            else:
-                                X[i][n] += (four_pi_c * (n + u) / 2.0)**k * Y[i][n] / (gamma_k * (n + u))
-                        elif n + u == 0 and _flag == 'maass':
-                            X[i][n] += (2 * math.pi)**k * (c / abs_m)**exponent * Y[i][n] / math.gamma(k) / c
-                Y[i] = u
-        for i, x in enumerate(X):
-            if rds[i]:
-                X[i] = [eps*x for x in X[rds[i]]]
-                Y[i] = Y[rds[i]]
-        X = [[ds[i], Y[i], sgn * r(x).add_bigoh(ceil(prec - nl[i]))] for i, x in enumerate(X)]
-        if component is not None:
-            if component == j:
-                X[0][2] += 0.5 * q**ceil(m)
-            if component == j1:
-                X[0][2] += eps * 0.5 * q**ceil(m)
-            return X[0]
+                        v *= e(two_pi_i * chi(matrix([[b, -a], [c, d]])) / 24)
+                    Y[d] = v.conjugate() * e(two_pi_i * m * b / c)
+            Y = (c * np.fft.ifft(s1 * Y * np.exp(two_pi_i * np.outer(np.arange(c), u0) / c), axis=0))[n % c].T.real
+            if m:
+                X[pos] += 2 * math.pi * (x[pos] / abs_m)**(exponent / 2) * Y[pos] * J(4 * math.pi / c * np.sqrt(abs_m * x[pos])) / c
+            else:
+                X[pos] += (2 * math.pi * x[pos] / c)**k_f * Y[pos] / (math.gamma(k_f) * x[pos])
+            if _flag == 'maass':
+                X[zero] += (2 * math.pi)**k_f * (c / abs_m)**exponent * Y[zero] / math.gamma(k_f) / c
+        X *= switch[:, None]
+        r, q = PowerSeriesRing(RR, 'q').objgen()
+        X = [[g, u[i], r(list(X[i] if rds[i] is None else eps * X[rds[i]])[:prec - floor(nl[i])]).add_bigoh(ceil(prec - nl[i]))] for i, g in enumerate(ds)]
         X[j][2] += 0.5 * q**ceil(m)
         X[j1][2] += eps * 0.5 * q**ceil(m)
+        if component is not None:
+            return X[component]
         if eta_twist:
             return WeilRepModularFormWithCharacter(k, self.gram_matrix(), X, weilrep=self, character=chi)
         return WeilRepModularForm(k, self.gram_matrix(), X, weilrep=self)
@@ -2725,40 +2745,46 @@ class WeilRep:
         ds_dict = self.ds_dict()
         n_dict = self.norm_dict()
         a = matrix(ZZ, c.transpose().integer_kernel().basis_matrix())
-        s_conj = a * s * a.transpose()
-        s_conj_inv = s_conj.inverse()
-        d = lcm([denominator(c1), denominator(c2)])
-        d2 = d * prod(a[i, i] for i in range(len(a.rows())))
-        _, _, vs_matrix = pari(-s_conj_inv).qfminim(d2 * d2 * (prec + prec) + 1, flag=2)
-        vs_list = (vs_matrix.sage() / d2).columns()
-        vs_list = [v * s_conj_inv * a for v in vs_list]
+        if a.nrows():
+            s_conj = a * s * a.transpose()
+            s_conj_inv = s_conj.inverse()
+            _, _, vs_matrix = pari(-s_conj_inv).qfminim(prec + prec, flag=2)
+            vs_list = [v * s_conj_inv * a for v in vs_matrix.sage().columns()]
+        else:
+            vs_list = []
         v_norm_list = [-v * s * v / 2 for v in vs_list]
         vs_list = vs_list + [-x for x in vs_list]
         v_norm_list = v_norm_list + v_norm_list
         vs_list.append(vector([0] * s.nrows()))
         v_norm_list.append(0)
+        lam1, lam2 = GCD(list(c1)), GCD(list(c2))
+        a1, a2 = (lam2 / n) * c1, (lam1 / n) * c2
+        nu = lam1 * lam2 / n
+        sa1, sa2 = s * a1, s * a2
+        m2 = denominator(sa2)
         r, q = PowerSeriesRing(QQ, 'q').objgen()
         X = [[g, n_dict[tuple(g)], O(q ** (prec - floor(n_dict[tuple(g)])))] for g in ds]
+        coeffs = [{} for _ in ds]
         for vs_list_i, v in enumerate(vs_list):
             v_norm = v_norm_list[vs_list_i]
             n0 = prec - v_norm
-            for i in srange(1, ceil(n0*d*d / n) + 1):
-                ic1 = i*c1/d
-                for j in srange(1, ceil(n0*d*d / (i*n)) + 1):
-                    jc2 = j*c2/d
+            sv = s * v
+            for i in srange(1, ceil(n0 / nu) + 1):
+                ic1 = i * a1
+                j_max = ceil(n0 / (i * nu))
+                svi = sv + i * sa1
+                j0 = next((j for j in srange(1, min(m2, j_max) + 1) if all(x in ZZ for x in svi - j * sa2)), None)
+                if j0 is None:
+                    continue
+                for j in srange(j0, j_max + 1, m2):
+                    jc2 = j * a2
                     h = v + ic1 - jc2
-                    U = [h, -h]
-                    for h in U:
-                        try:
+                    # <h, c1> < 0 < <h, c2>, so sgn(<h, c1>) - sgn(<h, c2>) = -2; and -Q(h) = -Q(v) + i*j*nu
+                    e = ceil(v_norm + i * j * nu)
+                    if e < prec + 1:
+                        for h, sgn1_2 in [(h, -2), (-h, 2)]:
                             k = ds_dict[tuple(map(frac, h))]
-                            h_norm = h * s * h/2
-                            sgn1 = sgn(sc1 * h)
-                            sgn2 = sgn(sc2 * h)
-                            sgn1_2 = sgn1 - sgn2
-                            if sgn1_2:
-                                X[k][2] += sgn1_2 * q**ceil(-h_norm)
-                        except KeyError:
-                            pass
+                            coeffs[k][e] = coeffs[k].get(e, 0) + sgn1_2
         c1 /= GCD(sc1)
         c2 /= GCD(sc2)
         d1 = denominator(c1)
@@ -2766,24 +2792,39 @@ class WeilRep:
 
         def periodic_bernoulli(x):
             return x - (ceil(x) + floor(x)) / 2
-        for a in range(1, d1):
-            for i, v in enumerate(vs_list):
-                g = tuple(map(frac, a * c1 + v))
-                v_norm = ceil(v_norm_list[i])
-                try:
-                    k = ds_dict[g]
-                    X[k][2] += 2 * periodic_bernoulli(a / d1) * (q ** v_norm)
-                except KeyError:
-                    pass
-        for a in range(1, d2):
-            for i, v in enumerate(vs_list):
-                g = tuple(map(frac, a * c2 + v))
-                v_norm = ceil(v_norm_list[i])
-                try:
-                    k = ds_dict[g]
-                    X[k][2] -= 2 * periodic_bernoulli(a / d2) * (q ** v_norm)
-                except KeyError:
-                    pass
+
+        def dual_vector(u): # given primitive u, find an integral vector y with <y, u> = 1
+            y, g = [0] * len(u), 0
+            for i, t in enumerate(u):
+                if t:
+                    g, x1, x2 = XGCD(g, t)
+                    y = [x1 * z for z in y]
+                    y[i] += x2
+            return vector(y) * g
+
+        y1, y2 = dual_vector(s * c1), dual_vector(s * c2)
+        for i, v in enumerate(vs_list):
+            v_norm = ceil(v_norm_list[i])
+            t0 = frac(-y1 * (s * v))
+            for a in range(d1):
+                if a + t0:
+                    g = tuple(map(frac, (a + t0) * c1 + v))
+                    try:
+                        k = ds_dict[g]
+                        coeffs[k][v_norm] = coeffs[k].get(v_norm, 0) + 2 * periodic_bernoulli((a + t0) / d1)
+                    except KeyError:
+                        pass
+            t0 = frac(-y2 * (s * v))
+            for a in range(d2):
+                if a + t0:
+                    g = tuple(map(frac, (a + t0) * c2 + v))
+                    try:
+                        k = ds_dict[g]
+                        coeffs[k][v_norm] = coeffs[k].get(v_norm, 0) - 2 * periodic_bernoulli((a + t0) / d2)
+                    except KeyError:
+                        pass
+        for k, x in enumerate(X):
+            x[2] += r(coeffs[k])
         return WeilRepModularForm(ZZ(s.nrows()) / 2, s, X, weilrep=self)
 
     ## dimensions of spaces of modular forms associated to this representation
@@ -2858,8 +2899,6 @@ class WeilRep:
 
         NOTE: the first time we compute any dimension we have to compute some Gauss sums. After this it should be faster.
 
-        NOTE: we actually compute all of the dimensions dim(rho * chi^N) where chi is the eta character and where N in Z/24Z. This is not much extra work but the eta-twisted dimensions are never used (yet...)!
-
         EXAMPLES::
 
             sage: from weilrep import WeilRep
@@ -2875,7 +2914,7 @@ class WeilRep:
         symm = self.is_symmetric_weight(weight - eta_twist/2)
         if weight <= 0 or symm is None:
             return 0
-        elif weight >= sage_three_half or force_Riemann_Roch:
+        elif (weight > 2) or (not eta_twist and weight >= sage_three_half) or force_Riemann_Roch:
             eps = 1 if symm else -1
             modforms_rank = self.rank(symm)
             pi_i = complex(0.0, math.pi)
@@ -2891,33 +2930,57 @@ class WeilRep:
                 count_isotropic_vectors = self.__count_isotropic_vectors
                 count_isotropic_vectors_of_order_two = self.__count_isotropic_vectors_of_order_two
             except AttributeError:
-                S = self.gram_matrix()
-                rds_grp = self.rds()
-                order_two_indices = self.__order_two_in_rds_list
+                #enumerate norms using Jordan decomposition
+                X = {QQ(0): [1, 1]}
+                for p in d.prime_divisors():
+                    J = (twonf_with_change_vars(self.gram_matrix()) if p == 2 else local_normal_form_with_change_vars(self.gram_matrix(), p))[0].matrix()
+                    i = 0
+                    while i < J.nrows():
+                        r = 1 + bool(i + 1 < J.nrows() and J[i, i + 1]) #blocks have size 1 or 2
+                        B = J.submatrix(i, i, r, r)
+                        i += r
+                        N = p**valuation(2 * B.det(), p)
+                        A = [int(x) for x in B.adjugate().list()]
+                        u = int(inverse_mod(2 * B.det() // N, N)) #q(y) = u * (y*adj(B)*y) / N on Z^r / B*Z^r
+                        orders = [int(p**valuation(x, p)) for x in B.elementary_divisors()]
+                        Y = {}
+                        for y in product(*map(range, orders)):
+                            z = Y.setdefault(u * sum(A[r*k + l] * y[k] * y[l] for k in range(r) for l in range(r)) % N, [0, 0])
+                            z[0] += 1
+                            z[1] += not any((y[k] + y[k]) % orders[k] for k in range(r))
+                        Y = {QQ(c) / N: x for c, x in Y.items()}
+                        Z = {}
+                        for q1, x1 in X.items():
+                            for q2, x2 in Y.items():
+                                z = Z.setdefault(frac(q1 + q2), [0, 0])
+                                z[0] += x1[0] * x2[0]
+                                z[1] += x1[1] * x2[1]
+                        X = Z
+                n, n2 = map(sum, zip(*X.values())) #|A| and |A[2]|
+                self.__symm_rank, self.__antisymm_rank = (n + n2) // 2, (n - n2) // 2
                 sqrt_A = math.sqrt(self.discriminant())
                 count_isotropic_vectors = [0]*24
                 count_isotropic_vectors_of_order_two = [0]*24
-                self.__alpha_T = vector([0]*24)
-                self.__alpha_T_order_two = vector([0]*24)
-                gauss_sum_1 = cmath.exp(pi_i * sig / 4) * sqrt_A #milgram formula. unfortunately we are going to iterate over the discriminant group anyway
+                gauss_sum_1 = cmath.exp(pi_i * sig / 4) * sqrt_A #milgram formula
                 self.__gauss_sum_1 = gauss_sum_1
                 gauss_sum_2 = 0.0
                 gauss_sum_3 = 0.0
-                for i, g in enumerate(rds_grp):
-                    gsg = (g * S * g)/2
-                    multiplier = 2 - order_two_indices[i]
-                    v = vector([frac(-gsg + QQ(N)/24) for N in range(24)]) #fix this?
-                    for j in range(len(v)):
-                        if v[j] == 0:
-                            count_isotropic_vectors[j] += 1
-                            if order_two_indices[i]:
-                                count_isotropic_vectors_of_order_two[j] += 1
-                    self.__alpha_T += v
-                    if order_two_indices[i]:
-                        self.__alpha_T_order_two += v
-                    pi_i_gsg = pi_i * gsg.n()
-                    gauss_sum_2 += multiplier * cmath.exp(4 * pi_i_gsg)
-                    gauss_sum_3 += multiplier * cmath.exp(-6 * pi_i_gsg)
+                above = [[0]*25, [0]*25]
+                norm_sum, norm_sum_2 = 0, 0
+                for gsg, (m, m2) in X.items(): #m resp. m2 elements of A resp. A[2] have norm gsg; rds() contains (m + m2)/2 of them
+                    j = (24 * gsg).ceil() #frac(-gsg + N/24) = N/24 - gsg + (1 if N < j else 0)
+                    above[0][j] += (m + m2) // 2
+                    above[1][j] += m2
+                    if j == 24 * gsg:
+                        count_isotropic_vectors[j] += (m + m2) // 2
+                        count_isotropic_vectors_of_order_two[j] += m2
+                    norm_sum += (m + m2) // 2 * gsg
+                    norm_sum_2 += m2 * gsg
+                    pi_i_gsg = pi_i * float(gsg)
+                    gauss_sum_2 += m * cmath.exp(4 * pi_i_gsg)
+                    gauss_sum_3 += m * cmath.exp(-6 * pi_i_gsg)
+                self.__alpha_T = vector([QQ(N)/24 * self.__symm_rank - norm_sum + sum(above[0][N+1:]) for N in range(24)])
+                self.__alpha_T_order_two = vector([QQ(N)/24 * n2 - norm_sum_2 + sum(above[1][N+1:]) for N in range(24)])
                 self.__gauss_sum_2 = gauss_sum_2
                 self.__gauss_sum_3 = gauss_sum_3
                 self.__count_isotropic_vectors = count_isotropic_vectors
@@ -2926,6 +2989,7 @@ class WeilRep:
                 alpha_T_order_two = self.__alpha_T_order_two[eta_twist]
                 if not symm:
                     alpha_T = alpha_T - alpha_T_order_two
+            modforms_rank = self.rank(symm)
             g2 = gauss_sum_2.real if symm else gauss_sum_2.imag
             result_dim = modforms_rank * (weight + 5)/12 + (cmath.exp(pi_i * (2*weight + sig + 1 - eps - eta_twist)/4) * g2).real / (4*sqrt_A) - alpha_T - (cmath.exp(pi_i * (3*sig - 2*eta_twist + 4 * weight - 10)/12) * (gauss_sum_1 + eps * gauss_sum_3)).real / (3 * math.sqrt(3) * sqrt_A) - count_isotropic_vectors[eta_twist] + (1 - symm) * count_isotropic_vectors_of_order_two[eta_twist]
             if not force_Riemann_Roch:
@@ -2938,9 +3002,7 @@ class WeilRep:
             else:
                 return Integer(round(result_dim))
         else:#not good
-            if eta_twist:
-                raise ValueError('Not yet implemented')
-            return len(self.cusp_forms_basis(weight))
+            return len(self.cusp_forms_basis(weight, 1, eta_twist=eta_twist))
 
     def eigenforms(self, k, prec=20, cusp_forms=False, quasimodular=False, eta_twist=0, _p=Integer(2), _name='', _final_recursion=True, _K_list=[]):
         r"""
@@ -3722,21 +3784,22 @@ class WeilRep:
                 print('I am going to compute the space of cusp forms of weight %s.' % (k+4))
             prec = max([2, prec, ceil(sturm_bound + sage_one_half)])
             e4 = smf(-4, ~eisenstein_series_qexp(4, prec))
-            X1 = self.cusp_forms_basis(k+4, prec, verbose=verbose)
+            X1 = self.cusp_forms_basis(k+4, prec, verbose=verbose, echelonize=False)
             w = X1.weilrep()
             try:
                 w._WeilRep__flag = self.__flag
             except AttributeError:
                 pass
             try:
+                Y1 = WeilRepModularFormsBasis(k, [x * e4 for x in X1], w)
                 B = matrix([x.coefficient_vector(starting_from=0) for x in X1])
-                A = matrix([(x * e4).serre_derivative().serre_derivative().coefficient_vector(starting_from=0) for x in X1])
-                V1 = span(B)
-                V2 = span(A)
-                V = (V1.intersection(V2)).basis_matrix()
-                X = [w.recover_modular_form_from_coefficient_vector(k + 4, v * B, prec) for v in A.solve_left(V).rows()]
-                Y = [X1 * v for v in A.kernel().basis_matrix().rows()]
-                X = WeilRepModularFormsBasis(k, [x * e4 for x in X + Y], w)
+                A = matrix([y.serre_derivative().serre_derivative().coefficient_vector(starting_from=0) for y in Y1])
+                piv = B.pivots()
+                B_piv = B.matrix_from_columns(piv)
+                if B_piv != 1:
+                    B = B_piv.inverse() * B
+                K = (A - A.matrix_from_columns(piv) * B).left_kernel().basis_matrix()
+                X = Y1.linear_combinations(K)
                 if echelonize:
                     pivots = X.echelonize(save_pivots=save_pivots)
                     self.__cusp_forms_basis[k] = prec, X
@@ -4191,11 +4254,11 @@ class WeilRep:
                 if dim2:
                     print('I am now going to look for %d cusp forms of weight %s.' % (dim2, weight))
             if eisenstein:
-                L.extend(self.cusp_forms_basis(weight, prec, verbose=verbose, E=L[0]))
+                L.extend(self.cusp_forms_basis(weight, prec, verbose=verbose, E=(L[0] if L else None)))
                 return L
             else:
                 if funct is None:
-                    X = WeilRepModularFormsBasis(weight, list(self.cusp_forms_basis(weight, prec, verbose=verbose, E=L[0])), self)
+                    X = WeilRepModularFormsBasis(weight, list(self.cusp_forms_basis(weight, prec, verbose=verbose, E=(L[0] if L else None))), self)
                 else:
                     X = WeilRepModularFormsBasis(weight, list(self.cusp_forms_basis(weight, prec, verbose=verbose)), self)
                 X.extend(L)
@@ -4349,7 +4412,7 @@ class WeilRep:
             k = QQ(k)
         eta_twist = Integer(eta_twist % 24)
         if eta_twist:
-            X = self.nearly_holomorphic_modular_forms_basis(k - eta_twist / 2, eta_twist / 24 + pole_order, prec=prec, reverse=reverse, symmetry_data=symmetry_data, verbose=verbose, reduce_prec=reduce_prec)
+            X = self.nearly_holomorphic_modular_forms_basis(k - eta_twist / 2, eta_twist / 24 + pole_order, prec=prec, inclusive=inclusive, reverse=reverse, symmetry_data=symmetry_data, verbose=verbose, reduce_prec=reduce_prec)
             from .weilrep_modular_forms_class import smf_eta
             f = smf_eta(prec + 1) ** eta_twist
             return WeilRepModularFormsBasis(k, [x * f for x in X], self)
@@ -4369,25 +4432,30 @@ class WeilRep:
                 print('The pole order is large so I will compute modular forms with a smaller pole order and multiply them by the j-invariant.')
             j_order = floor(pole_order - dual_sturm_bound - 1)
             new_pole_order = pole_order - j_order
-            X = self.nearly_holomorphic_modular_forms_basis(k, new_pole_order, prec=prec + j_order + 1, inclusive=inclusive, reverse=reverse, force_N_positive=force_N_positive, symmetry_data=symmetry_data, verbose=verbose, reduce_prec=reduce_prec)
-            j = smf(0, j_invariant_qexp(prec + j_order + 1) - 744)
-            j0 = j
-            jl = [None]*j_order
-            for n in range(j_order):
-                jl[n] = j0
-                j0 *= j
-            Y = WeilRepModularFormsBasis(k, list(X) + [x * y for y in jl for x in X], self, symmetry_data=symmetry_data)
-            if reduce_prec:
-                for y in Y:
-                    y.reduce_precision(prec)
+            X = self.nearly_holomorphic_modular_forms_basis(k, new_pole_order, prec=prec + j_order + 1, inclusive=inclusive, reverse=reverse, force_N_positive=force_N_positive, symmetry_data=symmetry_data, verbose=verbose, reduce_prec=False)
+            if inclusive:
+                T = [x for x in X if x.valuation(exact=True) < 1 - new_pole_order]
+            else:
+                T = [x for x in X if x.valuation(exact=True) <= 1 - new_pole_order]
+            j = smf(0, j_invariant_qexp(ceil(prec) + j_order + ceil(new_pole_order) + 2) - 744)
+            Y = list(X)
+            for _ in range(j_order):
+                T = [x * j for x in T]
+                Y.extend(T)
+            Y = WeilRepModularFormsBasis(k, Y, self, symmetry_data=symmetry_data)
+            if verbose:
+                print('I am computing an echelon form.')
             Y.echelonize(starting_from=-pole_order)
             if reverse:
                 Y.reverse()
+            if reduce_prec:
+                for y in Y:
+                    y.reduce_precision(prec, in_place=True)
             return Y
         ceil_pole_order = ceil(pole_order)
         computed_weight = k + 12 * ceil_pole_order
         N = ceil_pole_order
-        while computed_weight < sage_seven_half or (symm and computed_weight < sage_five_half):
+        while computed_weight < sage_five_half or (not symm and computed_weight < sage_seven_half):
             computed_weight += 12
             N += 1
         if force_N_positive and N <= pole_order:
